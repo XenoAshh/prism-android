@@ -27,7 +27,7 @@ jobs:
 
       - name: Prepare Release Assets (APK + Open Source archive)
         run: |
-          TAG="v2.2.0"
+          TAG="v2.2.1"
           mkdir -p release-assets
           cp app/build/outputs/apk/release/*.apk "release-assets/SoundID-${TAG}-arm64.apk"
           git archive --format=zip --prefix="soundid-android-${TAG}/" -o "release-assets/SoundID-${TAG}-source.zip" HEAD
@@ -36,37 +36,31 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SoundID-v2.2.0-arm64-release
-          path: release-assets/SoundID-v2.2.0-arm64.apk
+          name: SoundID-v2.2.1-arm64-release
+          path: release-assets/SoundID-v2.2.1-arm64.apk
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v2.2.0"
+          TAG="v2.2.1"
           cat <<'EOF' > /tmp/release-notes.md
-          SoundID v2.2.0 — **Faster Vocal-Cut Music ID, Universal Site Downloader & Auto Spotify-Alt Launch**
+          SoundID v2.2.1 — **Music ID DNS Fix (5G+ IPv4/IPv6 Retry) & Deezer HD Covers**
 
-          ### What's New
-          - **3–5× Faster Music ID + Better Background Song Detection**:
-            - Single `yt-dlp` call downloads compact audio + metadata JSON together (with automatic fallback YouTube player clients for videos that previously failed to download!).
-            - Single full-speed `FFmpeg` stereo decode instead of spawning 40 separate processes.
-            - **In-memory Mid/Side (`L − R`) vocal cancellation + peak normalization**: strips center-panned voiceover/commentary and boosts quiet background music so Shazam can actually hear songs under talking!
-            - **Restored exact 32-bit `Int` timestamp** matching SongRec/TubeFy, **parallel scanning**, **live streaming song cards** as soon as each track matches, and **honest HTTP error reporting** (no more hiding 429/network errors).
-          - **Universal Website Downloader Fixed**:
-            - Silenced `WARNING: ... impersonation` stderr spam by switching preview fetches to `--dump-single-json --no-warnings` with Chrome Mobile headers, `--referer`, `--no-check-certificates`, and `--geo-bypass`.
-            - Added **relaxed format fallback** + **OkHttp (BoringSSL) direct MP4/M3U8 scraper fallback** so sites blocked by Python's TLS/impersonation still download smoothly.
-          - **Clean Music App Picker & Auto-Open Spotify Alt**:
-            - Settings → Music app now shows **only Echo Music and YouTube Morphe** (removed Patreon, VLC, SimpMusic, YT Music clutter).
-            - Tapping **Spotify** on a detected song card now **automatically opens your preferred app or Spotishit / Echo Music / Spotify / YouTube Morphe** with zero popup dialog.
+          ### What's Fixed (Universal Video Downloader untouched!)
+          - **Fixed `[Errno 7] No address associated with hostname` in Music ID**:
+            - Added 3-stage resilient fetch: **dual-stack → `--force-ipv4` → `--force-ipv6`** with `--socket-timeout`, `--retries 5`, `--extractor-retries 5`, and Android `InetAddress` DNS cache warm-up before retry.
+            - Handles flaky IPv6/IPv4 DNS on Indian 5G+ networks (Jio/Airtel/Vi) cleanly, plus gives a human-readable message if DNS genuinely can't resolve.
+          - **Verified `ShazamSignature.kt` live against `amp.shazam.com`**: Byte-for-byte match with upstream SongRec/TubeFy port; confirmed `HTTP 200` matches on clean, quiet, and loud voiceover-mixed stereo audio using `L − R` vocal cancellation.
+          - **Added Deezer HD artwork fallback**: When iTunes Search returns empty results in a region, SoundID now pulls 1000×1000 album covers from Deezer automatically.
 
           ### Assets
-          - **SoundID-v2.2.0-arm64.apk** — Installable Android APK (`arm64-v8a`, Android 8.0+)
-          - **SoundID-v2.2.0-source.zip** — Complete open-source archive
+          - **SoundID-v2.2.1-arm64.apk** — Installable Android APK (`arm64-v8a`, Android 8.0+)
+          - **SoundID-v2.2.1-source.zip** — Complete open-source archive
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
             gh release edit "$TAG" --notes-file /tmp/release-notes.md
           else
-            gh release create "$TAG" release-assets/* --title "SoundID v2.2.0 — Faster Music ID & Universal Downloader" --notes-file /tmp/release-notes.md --latest
+            gh release create "$TAG" release-assets/* --title "SoundID v2.2.1 — Music ID DNS & Cover Fix" --notes-file /tmp/release-notes.md --latest
           fi

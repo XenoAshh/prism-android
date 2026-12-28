@@ -309,45 +309,75 @@ object MusicRecognizer {
     private data class DlOutcome(val audioFile: File?, val infoJson: File?, val error: String?)
 
     private fun downloadAudioWithMetadata(url: String, scratchDir: File, outTemplate: String): DlOutcome {
-        val attempts = listOf(
-            // Attempt 1: compact low-bitrate audio (~3x faster!) + info.json in one shot
-            listOf(
-                "--no-playlist", "--no-warnings", "--no-check-certificates", "--geo-bypass",
-                "--write-info-json",
-                "-f", "bestaudio[ext=m4a][abr<=96]/bestaudio[abr<=96]/bestaudio[ext=m4a]/bestaudio/best",
-                "-o", outTemplate
-            ),
-            // Attempt 2: fallback YouTube player clients & ultra-relaxed format selector
-            listOf(
-                "--no-playlist", "--no-warnings", "--no-check-certificates", "--geo-bypass",
-                "--write-info-json",
-                "--extractor-args", "youtube:player_client=android_vr,ios,android,web",
-                "-f", "ba/b",
-                "-o", outTemplate
-            ),
-            // Attempt 3: plain worst/best combined fallback (handles videos with no separate audio stream)
-            listOf(
-                "--no-playlist", "--no-warnings", "--no-check-certificates", "--geo-bypass",
-                "-f", "bestaudio/best",
-                "-o", outTemplate
-            )
+        val chromeUa = "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        val attempts: List<Pair<String, YoutubeDLRequest.() -> Unit>> = listOf(
+            // Attempt 1: Dual-stack fast compact audio + info.json
+            "dual" to {
+                addOption("--no-playlist")
+                addOption("--no-warnings")
+                addOption("--no-check-certificates")
+                addOption("--geo-bypass")
+                addOption("--socket-timeout", "20")
+                addOption("--retries", "5")
+                addOption("--extractor-retries", "5")
+                addOption("--fragment-retries", "5")
+                addOption("--user-agent", chromeUa)
+                addOption("--write-info-json")
+                addOption("-f", "bestaudio[ext=m4a][abr<=96]/bestaudio[abr<=96]/bestaudio[ext=m4a]/bestaudio/best")
+                addOption("-o", outTemplate)
+            },
+            // Attempt 2: Force IPv4 (fixes [Errno 7] flaky IPv6 DNS on Indian 5G+ networks!) + fallback YT clients
+            "ipv4" to {
+                addOption("--force-ipv4")
+                addOption("--no-playlist")
+                addOption("--no-warnings")
+                addOption("--no-check-certificates")
+                addOption("--geo-bypass")
+                addOption("--socket-timeout", "25")
+                addOption("--retries", "5")
+                addOption("--extractor-retries", "5")
+                addOption("--user-agent", chromeUa)
+                addOption("--write-info-json")
+                if (UrlHelper.isYouTubeUrl(url)) {
+                    addOption("--extractor-args", "youtube:player_client=android_vr,ios,android,web")
+                }
+                addOption("-f", "ba/b")
+                addOption("-o", outTemplate)
+            },
+            // Attempt 3: Force IPv6 (covers IPv6-only 5G+ carriers) + plain bestaudio fallback
+            "ipv6" to {
+                addOption("--force-ipv6")
+                addOption("--no-playlist")
+                addOption("--no-warnings")
+                addOption("--no-check-certificates")
+                addOption("--geo-bypass")
+                addOption("--socket-timeout", "25")
+                addOption("--retries", "4")
+                addOption("--extractor-retries", "4")
+                addOption("--user-agent", chromeUa)
+                addOption("-f", "bestaudio/best")
+                addOption("-o", outTemplate)
+            }
         )
 
         var lastErr: String? = null
-        for (opts in attempts) {
+        for ((idx, pair) in attempts.withIndex()) {
+            val (_, configure) = pair
+            if (idx > 0) {
+                // Warm up Android's ConnectivityManager DNS cache before retrying Python's getaddrinfo
+                runCatching {
+                    val host = if (UrlHelper.isYouTubeUrl(url)) "www.youtube.com" else "www.instagram.com"
+                    java.net.InetAddress.getAllByName(host)
+                    java.net.InetAddress.getAllByName("youtubei.googleapis.com")
+                }
+                // Remove stale partial files
+                scratchDir.listFiles()?.filter { it.extension.lowercase() in setOf("part", "ytdl", "tmp") }?.forEach { it.delete() }
+                runCatching { Thread.sleep(1000L) }
+            }
+
             runCatching {
                 val req = YoutubeDLRequest(url)
-                var i = 0
-                while (i < opts.size) {
-                    val opt = opts[i]
-                    if (opt in setOf("-f", "-o", "--extractor-args") && i + 1 < opts.size) {
-                        req.addOption(opt, opts[i + 1])
-                        i += 2
-                    } else {
-                        req.addOption(opt)
-                        i++
-                    }
-                }
+                req.configure()
                 YoutubeDL.getInstance().execute(req)
             }.onFailure { err ->
                 lastErr = cleanYtDlpError(err.message)
@@ -365,7 +395,12 @@ object MusicRecognizer {
             }
         }
         val infoFallback = scratchDir.listFiles()?.firstOrNull { it.isFile && it.name.endsWith(".info.json") }
-        return DlOutcome(null, infoFallback, lastErr)
+        val friendlyErr = if (lastErr != null && ("Errno 7" in lastErr!! || "No address associated" in lastErr!! || "Temporary failure in name resolution" in lastErr!!)) {
+            "Couldn't reach YouTube DNS on this network (tried dual-stack, IPv4 & IPv6). Check internet / toggle Airplane Mode or Private DNS, then retry."
+        } else {
+            lastErr
+        }
+        return DlOutcome(null, infoFallback, friendlyErr)
     }
 
     private data class DecodeInfo(val ok: Boolean, val channels: Int)
@@ -618,7 +653,7 @@ object MusicRecognizer {
     private fun enrichArtwork(tracks: List<DetectedTrack>): List<DetectedTrack> {
         return tracks.map { trk ->
             if (trk.coverUrl.isBlank() && !trk.isUnknown) {
-                val art = fetchItunesArtwork(trk.title, trk.artist)
+                val art = fetchItunesArtwork(trk.title, trk.artist) ?: fetchDeezerArtwork(trk.title, trk.artist)
                 if (art != null) {
                     trk.copy(
                         coverUrl = art.first,
@@ -628,6 +663,27 @@ object MusicRecognizer {
                 } else trk
             } else trk
         }
+    }
+
+    private fun fetchDeezerArtwork(title: String, artist: String): Triple<String, String, String>? {
+        return runCatching {
+            val q = if (artist.startsWith("Unknown", true)) title else "$title $artist"
+            val enc = URLEncoder.encode(q, "UTF-8")
+            val req = Request.Builder()
+                .url("https://api.deezer.com/search?q=$enc&limit=1")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("data") ?: return null
+                if (arr.length() == 0) return null
+                val item = arr.getJSONObject(0)
+                val albumObj = item.optJSONObject("album")
+                val cover = albumObj?.optString("cover_xl")?.takeIf { it.isNotBlank() }
+                    ?: albumObj?.optString("cover_big").orEmpty()
+                val album = albumObj?.optString("title").orEmpty()
+                if (cover.isNotBlank()) Triple(cover, album, "") else null
+            }
+        }.getOrNull()
     }
 
     private fun parseStrictMusicDescription(description: String, duration: Long, sourceUrl: String): List<DetectedTrack> {
