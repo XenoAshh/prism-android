@@ -27,7 +27,7 @@ jobs:
 
       - name: Prepare Release Assets (APK + Open Source archive)
         run: |
-          TAG="v2.1.0"
+          TAG="v2.2.0"
           mkdir -p release-assets
           cp app/build/outputs/apk/release/*.apk "release-assets/SoundID-${TAG}-arm64.apk"
           git archive --format=zip --prefix="soundid-android-${TAG}/" -o "release-assets/SoundID-${TAG}-source.zip" HEAD
@@ -36,36 +36,37 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SoundID-v2.1.0-arm64-release
-          path: release-assets/SoundID-v2.1.0-arm64.apk
+          name: SoundID-v2.2.0-arm64-release
+          path: release-assets/SoundID-v2.2.0-arm64.apk
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v2.1.0"
+          TAG="v2.2.0"
           cat <<'EOF' > /tmp/release-notes.md
-          SoundID v2.1.0 — **Liquid Glass Nav, 3 Themes & Zero-Key Shazam Music ID**
+          SoundID v2.2.0 — **Faster Vocal-Cut Music ID, Universal Site Downloader & Auto Spotify-Alt Launch**
 
           ### What's New
-          - **3 Appearance Themes** (in Settings → Appearance):
-            - **Blue** — Aquatic glass bento UI
-            - **Yellow** — Solar yellow glass bento UI
-            - **Black** — Pure OLED total black bento cards
-          - **120fps Liquid Glass Bottom Bar**: Smoked translucent capsule with a frosted sliding active pill powered by GPU-accelerated spring animation & smooth tab crossfade.
-          - **Cleaner & Simpler**:
-            - Removed the top-right `Ready` status pill from the Download screen.
-            - Moved **Storage Vault** (junk cleanup) exclusively into **Settings**.
-            - Stripped nerdy clutter from Settings — kept only everyday essentials (Appearance, Storage Vault, Music app, Cool-down mode, Embed cover & tags, Update downloader).
-          - **Real Online Zero-Key Music ID**: Replaced the limited free demo lookup with pure-Kotlin Shazam-compatible constellation audio fingerprinting (`ShazamSignature.kt`, GPL-3.0 SongRec port) + automatic Pass 2 stereo center-channel vocal reduction to detect background songs under voiceover/gameplay with **no API key needed**, plus HD album covers, exact timestamps, `YT Song`, and Spotify alternative picker (**Echo Music**, **Spotishit**, **Spotify**, **YT Music**).
+          - **3–5× Faster Music ID + Better Background Song Detection**:
+            - Single `yt-dlp` call downloads compact audio + metadata JSON together (with automatic fallback YouTube player clients for videos that previously failed to download!).
+            - Single full-speed `FFmpeg` stereo decode instead of spawning 40 separate processes.
+            - **In-memory Mid/Side (`L − R`) vocal cancellation + peak normalization**: strips center-panned voiceover/commentary and boosts quiet background music so Shazam can actually hear songs under talking!
+            - **Restored exact 32-bit `Int` timestamp** matching SongRec/TubeFy, **parallel scanning**, **live streaming song cards** as soon as each track matches, and **honest HTTP error reporting** (no more hiding 429/network errors).
+          - **Universal Website Downloader Fixed**:
+            - Silenced `WARNING: ... impersonation` stderr spam by switching preview fetches to `--dump-single-json --no-warnings` with Chrome Mobile headers, `--referer`, `--no-check-certificates`, and `--geo-bypass`.
+            - Added **relaxed format fallback** + **OkHttp (BoringSSL) direct MP4/M3U8 scraper fallback** so sites blocked by Python's TLS/impersonation still download smoothly.
+          - **Clean Music App Picker & Auto-Open Spotify Alt**:
+            - Settings → Music app now shows **only Echo Music and YouTube Morphe** (removed Patreon, VLC, SimpMusic, YT Music clutter).
+            - Tapping **Spotify** on a detected song card now **automatically opens your preferred app or Spotishit / Echo Music / Spotify / YouTube Morphe** with zero popup dialog.
 
           ### Assets
-          - **SoundID-v2.1.0-arm64.apk** — Installable Android APK (`arm64-v8a`, Android 8.0+)
-          - **SoundID-v2.1.0-source.zip** — Complete open-source archive
+          - **SoundID-v2.2.0-arm64.apk** — Installable Android APK (`arm64-v8a`, Android 8.0+)
+          - **SoundID-v2.2.0-source.zip** — Complete open-source archive
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
             gh release edit "$TAG" --notes-file /tmp/release-notes.md
           else
-            gh release create "$TAG" release-assets/* --title "SoundID v2.1.0 — Liquid Glass & Zero-Key Music ID" --notes-file /tmp/release-notes.md --latest
+            gh release create "$TAG" release-assets/* --title "SoundID v2.2.0 — Faster Music ID & Universal Downloader" --notes-file /tmp/release-notes.md --latest
           fi

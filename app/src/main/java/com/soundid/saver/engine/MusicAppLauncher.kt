@@ -12,13 +12,14 @@ import com.soundid.saver.data.MusicAppTarget
 import java.net.URLEncoder
 
 /**
- * Discovers Spotify & Spotify-alternative music apps installed on the device
- * (Echo Music, Spotishit, Spotify, YT Music, InnerTune, SimpMusic, Apple Music, etc.)
- * and launches a track search straight inside the user's chosen app.
+ * Discovers installed music apps:
+ * - Settings picker shows ONLY Echo Music and YouTube Morphe (clean, zero clutter).
+ * - Tapping Spotify on a found song automatically launches the user's preferred app,
+ *   or auto-routes straight to Spotishit / Echo Music / Spotify / YouTube Morphe.
  */
 object MusicAppLauncher {
 
-    fun discoverMusicApps(context: Context): List<MusicAppTarget> {
+    private fun scanAllInstalledMusicApps(context: Context): List<MusicAppTarget> {
         val pm = context.packageManager
         val found = linkedMapOf<String, MusicAppTarget>()
 
@@ -37,15 +38,7 @@ object MusicAppLauncher {
                 val pkg = ri.activityInfo?.packageName ?: return@forEach
                 if (pkg == context.packageName) return@forEach
                 val label = runCatching { ri.loadLabel(pm).toString() }.getOrDefault(pkg)
-                // Skip generic browsers unless they are actually music apps
-                val low = label.lowercase()
-                val pkgLow = pkg.lowercase()
-                val isMusicLike =
-                    intent.action == MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH ||
-                    intent.categories?.contains(Intent.CATEGORY_APP_MUSIC) == true ||
-                    listOf("spotify", "spotishit", "echo", "music", "tune", "symphon", "rimusic", "metrolist", "kreate", "simp", "soundcloud", "deezer", "tidal", "jiosaavn", "wynk", "gaana")
-                        .any { it in low || it in pkgLow }
-                if (isMusicLike && pkg !in found) {
+                if (pkg !in found) {
                     found[pkg] = MusicAppTarget(pkg, label)
                 }
             }
@@ -56,8 +49,7 @@ object MusicAppLauncher {
             "com.spotify.music",
             "echo.music.iad1tya",
             "iad1tya.echo.music",
-            "com.google.android.apps.youtube.music",
-            "com.apple.android.music"
+            "com.google.android.apps.youtube.music"
         ).forEach { pkg ->
             if (pkg !in found) {
                 runCatching {
@@ -68,19 +60,50 @@ object MusicAppLauncher {
             }
         }
 
-        return found.values.sortedWith(
-            compareByDescending<MusicAppTarget> {
+        return found.values.toList()
+    }
+
+    /**
+     * Settings -> Music app picker: ONLY Echo Music and YouTube Morphe.
+     */
+    fun discoverMusicApps(context: Context): List<MusicAppTarget> {
+        return scanAllInstalledMusicApps(context)
+            .filter {
                 val l = it.label.lowercase()
-                "echo" in l || "spotishit" in l || "spotify" in l
-            }.thenBy { it.label.lowercase() }
+                val p = it.packageName.lowercase()
+                "echo" in l || "echo" in p || "morphe" in l || "morphe" in p
+            }
+            .distinctBy { it.packageName }
+            .sortedBy { it.label.lowercase() }
+    }
+
+    /**
+     * Finds the best installed Spotify-alternative / music app automatically when the user
+     * taps Spotify on a detected song card (no popup picker needed!).
+     * Priority: Spotishit -> Echo Music -> Spotify -> any other Spotify-clone -> YouTube Morphe.
+     */
+    fun autoPickSpotifyApp(context: Context, preferredPkg: String): String? {
+        if (preferredPkg.isNotBlank()) return preferredPkg
+        val all = scanAllInstalledMusicApps(context)
+        val priority = listOf(
+            { t: MusicAppTarget -> "spotishit" in t.label.lowercase() || "spotishit" in t.packageName.lowercase() },
+            { t: MusicAppTarget -> "echo" in t.label.lowercase() || "echo" in t.packageName.lowercase() },
+            { t: MusicAppTarget -> t.packageName == "com.spotify.music" || "spotify" in t.label.lowercase() },
+            { t: MusicAppTarget -> "spoti" in t.label.lowercase() || "spoti" in t.packageName.lowercase() },
+            { t: MusicAppTarget -> "morphe" in t.label.lowercase() || "morphe" in t.packageName.lowercase() }
         )
+        for (rule in priority) {
+            val match = all.firstOrNull(rule)
+            if (match != null) return match.packageName
+        }
+        return null
     }
 
     fun openTrackInApp(context: Context, track: DetectedTrack, packageName: String) {
         val query = if (track.artist.startsWith("Unknown", true)) track.title else "${track.title} ${track.artist}"
         val encoded = URLEncoder.encode(query, "UTF-8")
 
-        // Strategy 1: MEDIA_PLAY_FROM_SEARCH targeted at chosen music app (works on Echo Music, Spotishit, Spotify, YT Music!)
+        // Strategy 1: MEDIA_PLAY_FROM_SEARCH targeted at chosen music app (Spotishit / Echo Music / Spotify / YouTube Morphe)
         val mediaSearch = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
             `package` = packageName
             putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
@@ -111,7 +134,7 @@ object MusicAppLauncher {
         }
         if (tryStart(context, actionSearch)) return
 
-        // Final fallback: open general Spotify web URL
+        // Strategy 5: Open Spotify web URL as fallback
         openUrl(context, track.spotifyUrl)
     }
 

@@ -2,6 +2,7 @@ package com.soundid.saver.engine
 
 import android.content.Context
 import android.media.MediaScannerConnection
+import android.net.Uri
 import com.soundid.saver.data.DownloadStatus
 import com.soundid.saver.data.DownloadTask
 import com.soundid.saver.data.FormatOption
@@ -17,16 +18,20 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
 
 /**
- * High-efficiency on-device downloader built on youtubedl-android (yt-dlp + FFmpeg).
- *
- * Thermal / anti-heating optimizations:
- * 1. "Fast" audio saves native M4A/Opus stream with zero CPU re-encoding.
- * 2. Video remuxes to MP4 via stream copy (--remux-video mp4) instead of transcoding.
- * 3. FFmpeg thread count is capped to 2 threads when Thermal Cool-Down Mode is active.
- * 4. Semaphore caps concurrent downloads (default 1) to prevent SoC heat spikes.
+ * Universal on-device downloader built on youtubedl-android (yt-dlp + FFmpeg)
+ * with an OkHttp BoringSSL direct-stream fallback for sites where yt-dlp lacks
+ * curl_cffi browser TLS impersonation.
  */
 object DownloadEngine {
 
@@ -34,7 +39,25 @@ object DownloadEngine {
     val tasks = _tasks.asStateFlow()
 
     private val queueLock = Semaphore(1)
-    private var maxConcurrentCached = 1
+
+    private const val BROWSER_UA =
+        "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+    private val memoryCookies = object : CookieJar {
+        private val store = mutableMapOf<String, List<Cookie>>()
+        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+            store[url.host] = cookies
+        }
+        override fun loadForRequest(url: HttpUrl): List<Cookie> = store[url.host].orEmpty()
+    }
+
+    private val http = OkHttpClient.Builder()
+        .cookieJar(memoryCookies)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build()
 
     fun defaultQuickOptions(durationSec: Long = 180L): List<FormatOption> {
         val d = durationSec.coerceAtLeast(30L)
@@ -45,7 +68,7 @@ object DownloadEngine {
                 subLabel = "Native M4A · zero heat",
                 kind = MediaKind.AUDIO,
                 ext = "m4a",
-                ytDlpSelector = "bestaudio[ext=m4a]/bestaudio",
+                ytDlpSelector = "bestaudio[ext=m4a]/bestaudio/best",
                 estimatedBytes = d * 16_000L,
                 isFastStreamCopy = true
             ),
@@ -65,7 +88,7 @@ object DownloadEngine {
                 subLabel = "MP4 · light data",
                 kind = MediaKind.VIDEO,
                 ext = "mp4",
-                ytDlpSelector = "bv*[height<=360][ext=mp4]+ba[ext=m4a]/b[height<=360][ext=mp4]/b[height<=360]/b",
+                ytDlpSelector = "bv*[height<=360][ext=mp4]+ba[ext=m4a]/b[height<=360][ext=mp4]/b[height<=360]/bv*[height<=360]+ba/best",
                 maxHeight = 360,
                 estimatedBytes = d * 75_000L,
                 isFastStreamCopy = true
@@ -76,7 +99,7 @@ object DownloadEngine {
                 subLabel = "MP4 HD · stream copy",
                 kind = MediaKind.VIDEO,
                 ext = "mp4",
-                ytDlpSelector = "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[height<=720]/b",
+                ytDlpSelector = "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[height<=720]/bv*[height<=720]+ba/best",
                 maxHeight = 720,
                 estimatedBytes = d * 195_000L,
                 isFastStreamCopy = true
@@ -87,38 +110,86 @@ object DownloadEngine {
     fun allQualityOptions(durationSec: Long = 180L): List<FormatOption> {
         val d = durationSec.coerceAtLeast(30L)
         return listOf(
-            // Audio qualities
-            FormatOption("audio_fast", "Fast Audio (M4A)", "Best original stream · no re-encode", MediaKind.AUDIO, "m4a", "bestaudio[ext=m4a]/bestaudio", estimatedBytes = d * 16_000L, isFastStreamCopy = true),
+            FormatOption("audio_fast", "Fast Audio (M4A)", "Best original stream · no re-encode", MediaKind.AUDIO, "m4a", "bestaudio[ext=m4a]/bestaudio/best", estimatedBytes = d * 16_000L, isFastStreamCopy = true),
             FormatOption("audio_mp3_128", "MP3 · 128 kbps", "Smallest MP3", MediaKind.AUDIO, "mp3", "bestaudio/best", audioBitrateK = 128, estimatedBytes = d * 16_000L),
             FormatOption("audio_mp3_192", "MP3 · 192 kbps", "Balanced MP3", MediaKind.AUDIO, "mp3", "bestaudio/best", audioBitrateK = 192, estimatedBytes = d * 24_000L),
             FormatOption("audio_mp3_320", "MP3 · 320 kbps", "Studio quality MP3", MediaKind.AUDIO, "mp3", "bestaudio/best", audioBitrateK = 320, estimatedBytes = d * 40_000L),
-            // Video qualities (all MP4)
-            FormatOption("video_144", "144p MP4", "Ultra low data", MediaKind.VIDEO, "mp4", "bv*[height<=144][ext=mp4]+ba[ext=m4a]/b[height<=144]/b", maxHeight = 144, estimatedBytes = d * 25_000L, isFastStreamCopy = true),
-            FormatOption("video_240", "240p MP4", "Low data", MediaKind.VIDEO, "mp4", "bv*[height<=240][ext=mp4]+ba[ext=m4a]/b[height<=240]/b", maxHeight = 240, estimatedBytes = d * 42_000L, isFastStreamCopy = true),
-            FormatOption("video_360", "360p MP4", "Fast standard", MediaKind.VIDEO, "mp4", "bv*[height<=360][ext=mp4]+ba[ext=m4a]/b[height<=360]/b", maxHeight = 360, estimatedBytes = d * 75_000L, isFastStreamCopy = true),
-            FormatOption("video_480", "480p MP4", "SD clear", MediaKind.VIDEO, "mp4", "bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480]/b", maxHeight = 480, estimatedBytes = d * 120_000L, isFastStreamCopy = true),
-            FormatOption("video_720", "720p HD MP4", "Recommended HD", MediaKind.VIDEO, "mp4", "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720]/b", maxHeight = 720, estimatedBytes = d * 195_000L, isFastStreamCopy = true),
-            FormatOption("video_1080", "1080p Full HD MP4", "Sharp Full HD", MediaKind.VIDEO, "mp4", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080]/b", maxHeight = 1080, estimatedBytes = d * 360_000L, isFastStreamCopy = true),
-            FormatOption("video_1440", "1440p 2K MP4", "High bitrate 2K", MediaKind.VIDEO, "mp4", "bv*[height<=1440][ext=mp4]+ba[ext=m4a]/b[height<=1440]/b", maxHeight = 1440, estimatedBytes = d * 680_000L, isFastStreamCopy = true),
-            FormatOption("video_2160", "2160p 4K MP4", "Maximum resolution", MediaKind.VIDEO, "mp4", "bv*[height<=2160][ext=mp4]+ba[ext=m4a]/b[height<=2160]/b", maxHeight = 2160, estimatedBytes = d * 1_200_000L, isFastStreamCopy = true)
+            FormatOption("video_144", "144p MP4", "Ultra low data", MediaKind.VIDEO, "mp4", "bv*[height<=144]+ba/b[height<=144]/best", maxHeight = 144, estimatedBytes = d * 25_000L, isFastStreamCopy = true),
+            FormatOption("video_240", "240p MP4", "Low data", MediaKind.VIDEO, "mp4", "bv*[height<=240]+ba/b[height<=240]/best", maxHeight = 240, estimatedBytes = d * 42_000L, isFastStreamCopy = true),
+            FormatOption("video_360", "360p MP4", "Fast standard", MediaKind.VIDEO, "mp4", "bv*[height<=360]+ba/b[height<=360]/best", maxHeight = 360, estimatedBytes = d * 75_000L, isFastStreamCopy = true),
+            FormatOption("video_480", "480p MP4", "SD clear", MediaKind.VIDEO, "mp4", "bv*[height<=480]+ba/b[height<=480]/best", maxHeight = 480, estimatedBytes = d * 120_000L, isFastStreamCopy = true),
+            FormatOption("video_720", "720p HD MP4", "Recommended HD", MediaKind.VIDEO, "mp4", "bv*[height<=720]+ba/b[height<=720]/best", maxHeight = 720, estimatedBytes = d * 195_000L, isFastStreamCopy = true),
+            FormatOption("video_1080", "1080p Full HD MP4", "Sharp Full HD", MediaKind.VIDEO, "mp4", "bv*[height<=1080]+ba/b[height<=1080]/best", maxHeight = 1080, estimatedBytes = d * 360_000L, isFastStreamCopy = true),
+            FormatOption("video_1440", "1440p 2K MP4", "High bitrate 2K", MediaKind.VIDEO, "mp4", "bv*[height<=1440]+ba/b[height<=1440]/best", maxHeight = 1440, estimatedBytes = d * 680_000L, isFastStreamCopy = true),
+            FormatOption("video_2160", "2160p 4K MP4", "Maximum resolution", MediaKind.VIDEO, "mp4", "bv*[height<=2160]+ba/b[height<=2160]/best", maxHeight = 2160, estimatedBytes = d * 1_200_000L, isFastStreamCopy = true)
         )
     }
 
+    /**
+     * Fetches video metadata without surfacing yt-dlp WARNING/impersonation noise.
+     * Falls back to OkHttp HTML extraction for sites blocked by Python's TLS stack.
+     */
     suspend fun fetchPreview(url: String): MediaPreview = withContext(Dispatchers.IO) {
-        val info = YoutubeDL.getInstance().getInfo(url)
-        val duration = info.duration.toLong().coerceAtLeast(0L)
-        val safeTitle = info.title?.takeIf { it.isNotBlank() } ?: UrlHelper.platformLabel(url) + " Video"
-        val quick = defaultQuickOptions(duration)
-        val all = allQualityOptions(duration)
+        val origin = originOf(url)
+        // Attempt 1: clean --dump-single-json with --no-warnings (ignores stderr impersonation spam!)
+        val jsonAttempt = runCatching {
+            val req = YoutubeDLRequest(url).apply {
+                addOption("--dump-single-json")
+                addOption("--skip-download")
+                addOption("--no-playlist")
+                addOption("--no-warnings")
+                addOption("--no-check-certificates")
+                addOption("--geo-bypass")
+                addOption("--user-agent", BROWSER_UA)
+                if (origin.isNotBlank()) addOption("--referer", origin)
+                addOption("--add-header", "Accept-Language:en-US,en;q=0.9")
+            }
+            val out = YoutubeDL.getInstance().execute(req).out.trim()
+            val startIdx = out.indexOf('{')
+            if (startIdx >= 0) JSONObject(out.substring(startIdx)) else null
+        }.getOrNull()
+
+        if (jsonAttempt != null) {
+            val duration = jsonAttempt.optLong("duration", 0L).coerceAtLeast(0L)
+            val title = jsonAttempt.optString("title").takeIf { it.isNotBlank() && it != "null" }
+                ?: "${UrlHelper.platformLabel(url)} Video"
+            return@withContext MediaPreview(
+                url = url,
+                title = title,
+                uploader = jsonAttempt.optString("uploader").takeIf { it != "null" }.orEmpty(),
+                durationSec = duration,
+                thumbnailUrl = jsonAttempt.optString("thumbnail").takeIf { it != "null" }.orEmpty(),
+                description = jsonAttempt.optString("description").takeIf { it != "null" }.orEmpty(),
+                quickOptions = defaultQuickOptions(duration),
+                allOptions = allQualityOptions(duration)
+            )
+        }
+
+        // Attempt 2: OkHttp BoringSSL HTML scrape for sites where yt-dlp prints impersonation warnings
+        val scraped = scrapeDirectMedia(url)
+        if (scraped != null) {
+            return@withContext MediaPreview(
+                url = url,
+                title = scraped.title.ifBlank { "${UrlHelper.platformLabel(url)} Video" },
+                uploader = UrlHelper.platformLabel(url),
+                durationSec = 0L,
+                thumbnailUrl = scraped.thumbnailUrl,
+                description = "",
+                quickOptions = defaultQuickOptions(180L),
+                allOptions = allQualityOptions(180L)
+            )
+        }
+
+        // Always return usable quick options instead of showing scary WARNING text!
         MediaPreview(
             url = url,
-            title = safeTitle,
-            uploader = info.uploader.orEmpty(),
-            durationSec = duration,
-            thumbnailUrl = info.thumbnail.orEmpty(),
-            description = info.description.orEmpty(),
-            quickOptions = quick,
-            allOptions = all
+            title = "${UrlHelper.platformLabel(url)} Video",
+            uploader = UrlHelper.platformLabel(url),
+            durationSec = 0L,
+            thumbnailUrl = "",
+            description = "",
+            quickOptions = defaultQuickOptions(180L),
+            allOptions = allQualityOptions(180L)
         )
     }
 
@@ -143,100 +214,316 @@ object DownloadEngine {
         settings: UserSettings,
         onProgress: (Float, String) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
-        maxConcurrentCached = settings.maxConcurrent.coerceIn(1, 2)
         queueLock.withPermit {
-            try {
-                updateTask(task.id) { it.copy(status = DownloadStatus.RUNNING, statusLine = "Preparing…") }
-                val outDir = JunkCleaner.downloadDir()
-                val req = YoutubeDLRequest(task.url)
+            val outDir = JunkCleaner.downloadDir()
+            val tmpDir = File(context.cacheDir, "ytdlp_tmp").apply { mkdirs() }
+            val origin = originOf(task.url)
+            val ffmpegThreads = if (settings.thermalCooldown) "2" else "4"
+            val before = outDir.listFiles()?.map { it.absolutePath }?.toSet().orEmpty()
 
-                // Safe filename template + optional playlist handling (Seal/YTDLnis standard)
-                req.addOption("-o", "${outDir.absolutePath}/%(title).80s [%(id)s].%(ext)s")
-                req.addOption("--no-mtime")
-                if (!settings.downloadPlaylist) {
-                    req.addOption("--no-playlist")
-                }
+            updateTask(task.id) { it.copy(status = DownloadStatus.RUNNING, statusLine = "Preparing…") }
 
-                // Limit FFmpeg CPU threads when Cool-Down Mode is on -> dramatically less phone heat
-                val ffmpegThreads = if (settings.thermalCooldown) "2" else "4"
-                req.addOption("--postprocessor-args", "ffmpeg:-threads $ffmpegThreads")
-
-                if (task.option.kind == MediaKind.AUDIO) {
-                    req.addOption("-f", task.option.ytDlpSelector)
-                    if (task.option.ext == "mp3") {
-                        req.addOption("-x")
-                        req.addOption("--audio-format", "mp3")
-                        req.addOption("--audio-quality", "${task.option.audioBitrateK ?: 192}K")
-                    } else if (!task.option.isFastStreamCopy) {
-                        req.addOption("-x")
-                        req.addOption("--audio-format", "m4a")
+            val attempts: List<Pair<String, YoutubeDLRequest.() -> Unit>> = listOf(
+                // Attempt 1: chosen format selector with full browser headers & zero warnings
+                "standard" to {
+                    addBaseOptions(outDir, tmpDir, origin, ffmpegThreads, settings)
+                    applyFormatOptions(task, settings, strictRemux = true)
+                },
+                // Attempt 2: relaxed format + alternate player client (fixes strict format / YouTube client errors)
+                "relaxed" to {
+                    addBaseOptions(outDir, tmpDir, origin, ffmpegThreads, settings)
+                    if (UrlHelper.isYouTubeUrl(task.url)) {
+                        addOption("--extractor-args", "youtube:player_client=android_vr,ios,android,web")
                     }
-                    if (settings.embedMetadata) {
-                        req.addOption("--embed-metadata")
-                        req.addOption("--embed-thumbnail")
-                    }
-                } else {
-                    req.addOption("-f", task.option.ytDlpSelector)
-                    // Remux via stream copy (no expensive H.264 re-encoding!)
-                    req.addOption("--remux-video", "mp4")
-                    req.addOption("--merge-output-format", "mp4")
-                    if (settings.embedMetadata) {
-                        req.addOption("--embed-metadata")
-                    }
-                    if (settings.embedSubtitles) {
-                        req.addOption("--write-auto-subs")
-                        req.addOption("--embed-subs")
-                        req.addOption("--sub-langs", "en.*")
+                    if (task.option.kind == MediaKind.AUDIO) {
+                        addOption("-f", "bestaudio/best")
+                        if (task.option.ext == "mp3") {
+                            addOption("-x")
+                            addOption("--audio-format", "mp3")
+                            addOption("--audio-quality", "${task.option.audioBitrateK ?: 192}K")
+                        }
+                    } else {
+                        val h = task.option.maxHeight
+                        addOption("-f", if (h != null) "best[height<=$h]/best" else "best")
                     }
                 }
+            )
 
-                // Use cache dir for temp files so Junk Cleaner can always sweep leftovers
-                val tmpDir = File(context.cacheDir, "ytdlp_tmp").apply { mkdirs() }
-                req.addOption("-P", "temp:${tmpDir.absolutePath}")
+            var lastErr: String? = null
+            for ((_, builder) in attempts) {
+                val ok = runCatching {
+                    val req = YoutubeDLRequest(task.url)
+                    req.builder()
+                    YoutubeDL.getInstance().execute(req, processId = task.id) { progress, etaSeconds, _ ->
+                        val pct = (progress / 100f).coerceIn(0f, 1f)
+                        val label = if (etaSeconds > 0) "${progress.toInt()}% · ETA ${etaSeconds}s" else "${progress.toInt()}%"
+                        updateTask(task.id) { it.copy(progress = pct, statusLine = label) }
+                        onProgress(pct, label)
+                    }
+                }.onFailure { e ->
+                    lastErr = cleanError(e.message)
+                }.isSuccess
 
-                val before = outDir.listFiles()?.map { it.absolutePath }?.toSet().orEmpty()
-                YoutubeDL.getInstance().execute(req, processId = task.id) { progress, etaSeconds, _ ->
-                    val pct = (progress / 100f).coerceIn(0f, 1f)
-                    val label = if (etaSeconds > 0) "${progress.toInt()}% · ETA ${etaSeconds}s" else "${progress.toInt()}%"
-                    updateTask(task.id) { it.copy(progress = pct, statusLine = label) }
-                    onProgress(pct, label)
+                if (ok) {
+                    val savedFile = findNewFile(outDir, before)
+                    if (savedFile != null) {
+                        if (settings.autoDeleteTemp) tmpDir.deleteRecursively()
+                        MediaScannerConnection.scanFile(context, arrayOf(savedFile.absolutePath), null, null)
+                        updateTask(task.id) {
+                            it.copy(
+                                status = DownloadStatus.COMPLETED,
+                                progress = 1f,
+                                statusLine = "Saved to Downloads/SoundID",
+                                outputPath = savedFile.absolutePath
+                            )
+                        }
+                        return@withContext Result.success(savedFile)
+                    }
                 }
+            }
 
-                // Clean scratch temp folder automatically if enabled
-                if (settings.autoDeleteTemp) {
-                    tmpDir.deleteRecursively()
+            // Attempt 3: Direct OkHttp BoringSSL stream extraction (works on sites blocked by yt-dlp impersonation!)
+            if (!UrlHelper.isYouTubeUrl(task.url)) {
+                updateTask(task.id) { it.copy(statusLine = "Trying direct stream…") }
+                val scraped = scrapeDirectMedia(task.url)
+                val directUrl = scraped?.mediaUrl
+                if (!directUrl.isNullOrBlank()) {
+                    val directOut = downloadDirectMedia(context, task, directUrl, scraped.title, origin, outDir, onProgress)
+                    if (directOut != null) {
+                        if (settings.autoDeleteTemp) tmpDir.deleteRecursively()
+                        MediaScannerConnection.scanFile(context, arrayOf(directOut.absolutePath), null, null)
+                        updateTask(task.id) {
+                            it.copy(
+                                status = DownloadStatus.COMPLETED,
+                                progress = 1f,
+                                statusLine = "Saved to Downloads/SoundID",
+                                outputPath = directOut.absolutePath
+                            )
+                        }
+                        return@withContext Result.success(directOut)
+                    }
                 }
+            }
 
-                val savedFile = outDir.listFiles()
-                    ?.filter { it.isFile && it.absolutePath !in before && it.extension.lowercase() !in setOf("part", "ytdl", "tmp") }
-                    ?.maxByOrNull { it.lastModified() }
-                    ?: outDir.listFiles()?.filter { it.isFile }?.maxByOrNull { it.lastModified() }
-                    ?: outDir
+            val finalMsg = lastErr?.take(140) ?: "Could not extract a downloadable video stream from this page"
+            updateTask(task.id) {
+                it.copy(
+                    status = if (it.status == DownloadStatus.CANCELLED) DownloadStatus.CANCELLED else DownloadStatus.FAILED,
+                    statusLine = finalMsg,
+                    error = finalMsg
+                )
+            }
+            Result.failure(IllegalStateException(finalMsg))
+        }
+    }
 
-                // Trigger Android MediaStore scan so file immediately appears in Gallery / Music app
-                MediaScannerConnection.scanFile(context, arrayOf(savedFile.absolutePath), null, null)
+    private fun YoutubeDLRequest.addBaseOptions(
+        outDir: File,
+        tmpDir: File,
+        origin: String,
+        ffmpegThreads: String,
+        settings: UserSettings
+    ) {
+        addOption("-o", "${outDir.absolutePath}/%(title).80s [%(id)s].%(ext)s")
+        addOption("--no-mtime")
+        addOption("--no-warnings")
+        addOption("--no-check-certificates")
+        addOption("--geo-bypass")
+        addOption("--concurrent-fragments", "4")
+        addOption("--retries", "5")
+        addOption("--fragment-retries", "5")
+        addOption("--file-access-retries", "5")
+        addOption("--user-agent", BROWSER_UA)
+        if (origin.isNotBlank()) addOption("--referer", origin)
+        addOption("--add-header", "Accept-Language:en-US,en;q=0.9")
+        addOption("-P", "temp:${tmpDir.absolutePath}")
+        addOption("--postprocessor-args", "ffmpeg:-threads $ffmpegThreads")
+        if (!settings.downloadPlaylist) addOption("--no-playlist")
+    }
 
-                updateTask(task.id) {
-                    it.copy(
-                        status = DownloadStatus.COMPLETED,
-                        progress = 1f,
-                        statusLine = "Saved to Downloads/SoundID",
-                        outputPath = savedFile.absolutePath
-                    )
-                }
-                Result.success(savedFile)
-            } catch (e: Throwable) {
-                val msg = e.message?.take(140) ?: "Download failed"
-                updateTask(task.id) {
-                    it.copy(
-                        status = if (it.status == DownloadStatus.CANCELLED) DownloadStatus.CANCELLED else DownloadStatus.FAILED,
-                        statusLine = msg,
-                        error = msg
-                    )
-                }
-                Result.failure(e)
+    private fun YoutubeDLRequest.applyFormatOptions(
+        task: DownloadTask,
+        settings: UserSettings,
+        strictRemux: Boolean
+    ) {
+        if (task.option.kind == MediaKind.AUDIO) {
+            addOption("-f", task.option.ytDlpSelector)
+            if (task.option.ext == "mp3") {
+                addOption("-x")
+                addOption("--audio-format", "mp3")
+                addOption("--audio-quality", "${task.option.audioBitrateK ?: 192}K")
+            } else if (!task.option.isFastStreamCopy) {
+                addOption("-x")
+                addOption("--audio-format", "m4a")
+            }
+            if (settings.embedMetadata) {
+                addOption("--embed-metadata")
+                addOption("--embed-thumbnail")
+            }
+        } else {
+            addOption("-f", task.option.ytDlpSelector)
+            if (strictRemux) {
+                addOption("--remux-video", "mp4")
+                addOption("--merge-output-format", "mp4")
+            }
+            if (settings.embedMetadata) {
+                addOption("--embed-metadata")
             }
         }
+    }
+
+    private data class ScrapedMedia(val title: String, val thumbnailUrl: String, val mediaUrl: String?)
+
+    /**
+     * Fetches a webpage using Android's OkHttp (BoringSSL TLS) with Chrome headers and extracts
+     * direct MP4 / M3U8 video streams from HTML tags, OpenGraph meta, or embedded JSON players.
+     */
+    private fun scrapeDirectMedia(pageUrl: String): ScrapedMedia? {
+        return runCatching {
+            val origin = originOf(pageUrl)
+            val req = Request.Builder()
+                .url(pageUrl)
+                .header("User-Agent", BROWSER_UA)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .apply { if (origin.isNotBlank()) header("Referer", origin) }
+                .build()
+
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val html = resp.body?.string().orEmpty()
+                if (html.length < 100) return null
+
+                val unescaped = html.replace("\\/", "/")
+                val title = Regex("<meta[^>]+property=[\"']og:title[\"'][^>]+content=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                    .find(html)?.groupValues?.get(1)
+                    ?: Regex("<title[^>]*>([^<]+)</title>", RegexOption.IGNORE_CASE)
+                        .find(html)?.groupValues?.get(1)?.trim().orEmpty()
+
+                val thumb = Regex("<meta[^>]+property=[\"']og:image[\"'][^>]+content=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                    .find(html)?.groupValues?.get(1).orEmpty()
+
+                val candidates = listOfNotNull(
+                    Regex("<meta[^>]+property=[\"']og:video(?::secure_url|:url)?[\"'][^>]+content=[\"'](https?://[^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                        .find(html)?.groupValues?.get(1),
+                    Regex("\"contentUrl\"\\s*:\\s*\"(https?://[^\"]+)\"").find(unescaped)?.groupValues?.get(1),
+                    Regex("\"videoUrl\"\\s*:\\s*\"(https?://[^\"]+)\"").find(unescaped)?.groupValues?.get(1),
+                    Regex("<(?:video|source)[^>]+src=[\"'](https?://[^\"']+\\.(?:mp4|m3u8)[^\"']*)[\"']", RegexOption.IGNORE_CASE)
+                        .find(html)?.groupValues?.get(1),
+                    // Pick highest-quality mp4/m3u8 URL embedded in page scripts
+                    Regex("https?://[^\"'\\s<>\\\\]+\\.mp4(?:\\?[^\"'\\s<>\\\\]*)?", RegexOption.IGNORE_CASE)
+                        .findAll(unescaped).map { it.value }
+                        .firstOrNull { !it.contains("preview", true) && !it.contains("thumb", true) },
+                    Regex("https?://[^\"'\\s<>\\\\]+\\.m3u8(?:\\?[^\"'\\s<>\\\\]*)?", RegexOption.IGNORE_CASE)
+                        .find(unescaped)?.value
+                )
+
+                val cleanTitle = title.replace("&amp;", "&").replace("&#039;", "'").replace("&quot;", "\"").trim()
+                val mediaUrl = candidates.firstOrNull { it.startsWith("http") }
+                ScrapedMedia(cleanTitle, thumb, mediaUrl)
+            }
+        }.getOrNull()
+    }
+
+    private fun downloadDirectMedia(
+        context: Context,
+        task: DownloadTask,
+        mediaUrl: String,
+        scrapedTitle: String,
+        referer: String,
+        outDir: File,
+        onProgress: (Float, String) -> Unit
+    ): File? {
+        val safeName = (scrapedTitle.ifBlank { task.title }.ifBlank { "video_${System.currentTimeMillis()}" })
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .take(70)
+        val ext = if (task.option.kind == MediaKind.AUDIO) {
+            if (task.option.ext == "mp3") "mp3" else "m4a"
+        } else "mp4"
+        val outFile = File(outDir, "$safeName.$ext")
+
+        // Use FFmpeg for HLS (.m3u8) or audio extraction; OkHttp direct write for MP4 video!
+        if (mediaUrl.contains(".m3u8", true) || task.option.kind == MediaKind.AUDIO) {
+            val ffmpegBin = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+            if (!ffmpegBin.exists()) return null
+            val ok = runCatching {
+                val cmd = mutableListOf(
+                    ffmpegBin.absolutePath, "-y",
+                    "-user_agent", BROWSER_UA
+                )
+                if (referer.isNotBlank()) cmd += listOf("-headers", "Referer: $referer\r\n")
+                cmd += listOf("-i", mediaUrl)
+                if (task.option.kind == MediaKind.AUDIO) {
+                    cmd += listOf("-vn")
+                    if (ext == "mp3") cmd += listOf("-c:a", "libmp3lame", "-b:a", "${task.option.audioBitrateK ?: 192}k")
+                    else cmd += listOf("-c:a", "copy")
+                } else {
+                    cmd += listOf("-c", "copy", "-bsf:a", "aac_adtstoasc")
+                }
+                cmd += outFile.absolutePath
+                val pb = ProcessBuilder(cmd).redirectErrorStream(true)
+                pb.environment()["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
+                val p = pb.start()
+                p.inputStream.bufferedReader().readText()
+                p.waitFor() == 0 && outFile.exists() && outFile.length() > 8192L
+            }.getOrDefault(false)
+            return if (ok) outFile else null
+        }
+
+        // Fast direct OkHttp MP4 download with live progress
+        return runCatching {
+            val req = Request.Builder()
+                .url(mediaUrl)
+                .header("User-Agent", BROWSER_UA)
+                .apply { if (referer.isNotBlank()) header("Referer", referer) }
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val body = resp.body ?: return null
+                val total = body.contentLength()
+                var written = 0L
+                var lastPct = -1
+                body.byteStream().use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            output.write(buf, 0, n)
+                            written += n
+                            if (total > 0L) {
+                                val pct = ((written * 100L) / total).toInt().coerceIn(0, 100)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    updateTask(task.id) { it.copy(progress = pct / 100f, statusLine = "$pct%") }
+                                    onProgress(pct / 100f, "$pct%")
+                                }
+                            }
+                        }
+                    }
+                }
+                if (outFile.exists() && outFile.length() > 8192L) outFile else null
+            }
+        }.getOrNull()
+    }
+
+    private fun findNewFile(outDir: File, before: Set<String>): File? {
+        return outDir.listFiles()
+            ?.filter { it.isFile && it.absolutePath !in before && it.extension.lowercase() !in setOf("part", "ytdl", "tmp") }
+            ?.maxByOrNull { it.lastModified() }
+            ?: outDir.listFiles()?.filter { it.isFile && it.extension.lowercase() !in setOf("part", "ytdl", "tmp") }?.maxByOrNull { it.lastModified() }
+    }
+
+    private fun originOf(url: String): String = runCatching {
+        val u = Uri.parse(url)
+        if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}/" else ""
+    }.getOrDefault("")
+
+    private fun cleanError(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("WARNING:", ignoreCase = true) }
+        val err = lines.lastOrNull { it.startsWith("ERROR:", ignoreCase = true) } ?: lines.lastOrNull()
+        return err?.removePrefix("ERROR:")?.trim()?.take(160)
     }
 
     suspend fun updateEngine(context: Context): Result<String> = withContext(Dispatchers.IO) {

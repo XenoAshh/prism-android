@@ -210,10 +210,11 @@ fun MusicIdScreen(
                                 MusicAppLauncher.openUrl(context, trk.videoTimestampUrl)
                             },
                             onMusicAppClick = {
-                                if (settings.preferredMusicAppPkg.isNotBlank()) {
-                                    MusicAppLauncher.openTrackInApp(context, trk, settings.preferredMusicAppPkg)
+                                val pkg = MusicAppLauncher.autoPickSpotifyApp(context, settings.preferredMusicAppPkg)
+                                if (pkg != null) {
+                                    MusicAppLauncher.openTrackInApp(context, trk, pkg)
                                 } else {
-                                    pickerTrack = trk
+                                    MusicAppLauncher.openUrl(context, trk.spotifyUrl)
                                 }
                             },
                             onYoutubeSongClick = {
@@ -394,7 +395,7 @@ private fun SongBentoCard(
             ) {
                 Icon(Icons.Outlined.LibraryMusic, null, tint = p.accent, modifier = Modifier.size(13.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Play", color = AppColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text("Spotify", color = AppColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             }
             Row(
                 modifier = Modifier

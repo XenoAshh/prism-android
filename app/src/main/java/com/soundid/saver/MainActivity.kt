@@ -184,10 +184,22 @@ private fun MainApp(initialMusicUrl: String) {
         scope.launch {
             musicStatus = if (engineReady) "Starting scan…" else "Preparing engine…"
             withTimeoutOrNull(12_000L) { app.engineReady.first { it } }
-            MusicRecognizer.scan(context, clean, settings) { msg, pct ->
-                musicStatus = msg
-                musicProgress = pct
-            }.onSuccess {
+            MusicRecognizer.scan(
+                context = context,
+                url = clean,
+                settings = settings,
+                onStatus = { msg, pct ->
+                    scope.launch {
+                        musicStatus = msg
+                        musicProgress = pct
+                    }
+                },
+                onTracksUpdate = { liveTracks ->
+                    scope.launch {
+                        musicTracks = liveTracks
+                    }
+                }
+            ).onSuccess {
                 musicTracks = it
             }.onFailure {
                 musicError = it.message ?: "Recognition failed"
