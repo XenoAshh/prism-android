@@ -50,6 +50,7 @@ import kotlin.math.sqrt
 object MusicRecognizer {
 
     private val client = OkHttpClient.Builder()
+        .dns(YouTubeAudioFetcher.resilientDns)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
@@ -92,36 +93,59 @@ object MusicRecognizer {
         val scratchDir = File(context.cacheDir, "music_scan_${System.currentTimeMillis()}").apply { mkdirs() }
         try {
             onStatus("Downloading audio…", 0.10f)
-            val audioOutTemplate = File(scratchDir, "audio.%(ext)s").absolutePath
-            val (downloaded, infoJson, dlError) = downloadAudioWithMetadata(url, scratchDir, audioOutTemplate)
-
+            var downloaded: File? = null
             var duration = 0L
+            var dlError: String? = null
             val metaTracks = mutableListOf<DetectedTrack>()
-            if (infoJson != null && infoJson.exists()) {
-                runCatching {
-                    val obj = JSONObject(infoJson.readText())
-                    duration = obj.optLong("duration", 0L).coerceAtLeast(0L)
-                    val explicitTrack = obj.optString("track").trim().takeIf { it.isNotBlank() && it != "null" }.orEmpty()
-                    val explicitArtist = obj.optString("artist").trim().takeIf { it.isNotBlank() && it != "null" }.orEmpty()
-                    val explicitAlbum = obj.optString("album").trim().takeIf { it.isNotBlank() && it != "null" }.orEmpty()
-                    if (explicitTrack.isNotBlank()) {
-                        metaTracks.add(
-                            buildTrack(
-                                title = explicitTrack,
-                                artist = explicitArtist.ifBlank { "Unknown Artist" },
-                                album = explicitAlbum,
-                                coverUrl = "",
-                                startSec = 0L,
-                                endSec = duration.coerceAtLeast(30L),
-                                confidence = 94,
-                                source = "Audio Tag",
-                                sourceUrl = url,
-                                colorIdx = 0
+
+            if (UrlHelper.isYouTubeUrl(url)) {
+                val nativeRes = YouTubeAudioFetcher.fetchAudio(url, scratchDir)
+                downloaded = nativeRes.audioFile
+                duration = nativeRes.durationSec
+                dlError = nativeRes.error
+                if (nativeRes.description.isNotBlank()) {
+                    metaTracks.addAll(parseStrictMusicDescription(nativeRes.description, duration, url))
+                }
+            }
+
+            if (downloaded == null) {
+                val audioOutTemplate = File(scratchDir, "audio.%(ext)s").absolutePath
+                val ytDlpRes = downloadAudioWithMetadata(url, scratchDir, audioOutTemplate)
+                downloaded = ytDlpRes.audioFile
+                val infoJson = ytDlpRes.infoJson
+                // Prefer InnerTube's real reason over yt-dlp's Python [Errno 7] DNS bug on Jio 5G+
+                val ytErr = ytDlpRes.error
+                dlError = when {
+                    dlError != null && (ytErr == null || "DNS" in ytErr) -> dlError
+                    else -> ytErr ?: dlError
+                }
+
+                if (infoJson != null && infoJson.exists()) {
+                    runCatching {
+                        val obj = JSONObject(infoJson.readText())
+                        if (duration == 0L) duration = obj.optLong("duration", 0L).coerceAtLeast(0L)
+                        val explicitTrack = obj.optString("track").trim().takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+                        val explicitArtist = obj.optString("artist").trim().takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+                        val explicitAlbum = obj.optString("album").trim().takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+                        if (explicitTrack.isNotBlank()) {
+                            metaTracks.add(
+                                buildTrack(
+                                    title = explicitTrack,
+                                    artist = explicitArtist.ifBlank { "Unknown Artist" },
+                                    album = explicitAlbum,
+                                    coverUrl = "",
+                                    startSec = 0L,
+                                    endSec = duration.coerceAtLeast(30L),
+                                    confidence = 94,
+                                    source = "Audio Tag",
+                                    sourceUrl = url,
+                                    colorIdx = 0
+                                )
                             )
-                        )
+                        }
+                        val description = obj.optString("description").orEmpty()
+                        metaTracks.addAll(parseStrictMusicDescription(description, duration, url))
                     }
-                    val description = obj.optString("description").orEmpty()
-                    metaTracks.addAll(parseStrictMusicDescription(description, duration, url))
                 }
             }
 
