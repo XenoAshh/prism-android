@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -14,36 +15,40 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.soundid.saver.data.UserSettings
 import com.soundid.saver.data.formatBytes
+import com.soundid.saver.engine.MusicAppLauncher
 
 /**
- * Clean dark Settings screen matching attached pic #3:
- * - General (Cool-Down Thermal Mode, Metadata, Subtitles, Playlist, Theme)
- * - Download tools (Incognito, Update yt-dlp, Music ID API keys)
- * - Phone clean (Junk clean with bright yellow pill badge showing real size, Large files, Temp leftovers)
+ * Clean Aquatic Glass Bento Settings Screen:
+ * - Download & Thermal Shield
+ * - Music Apps (auto-discovers Spotify, Echo Music, Spotishit, YT Music, etc.) & API keys
+ * - Storage Vault quick bento card
  */
 @Composable
 fun SettingsScreen(
     settings: UserSettings,
     junkBytes: Long,
     largeBytes: Long,
-    tempBytes: Long,
     updatingEngine: Boolean,
     onUpdateSettings: ((UserSettings) -> UserSettings) -> Unit,
     onUpdateEngine: () -> Unit,
     onOpenJunkCleaner: () -> Unit
 ) {
+    val context = LocalContext.current
     var showApiDialog by remember { mutableStateOf(false) }
+    var showMusicAppDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 18.dp),
-        contentPadding = PaddingValues(top = 14.dp, bottom = 28.dp)
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(top = 14.dp, bottom = 112.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
             Text(
@@ -51,142 +56,135 @@ fun SettingsScreen(
                 color = AppColors.TextPrimary,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 18.dp)
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
             )
         }
 
-        // GENERAL
-        item { SectionHeader("General") }
+        // Storage Vault Bento Highlight Card
         item {
-            SettingToggleRow(
-                icon = Icons.Outlined.AcUnit,
-                title = "Cool-Down thermal mode",
-                subtitle = "Caps FFmpeg to 2 threads & stream-copies to prevent heating",
-                checked = settings.thermalCooldown,
-                onToggle = { onUpdateSettings { s -> s.copy(thermalCooldown = !s.thermalCooldown) } }
-            )
-        }
-        item {
-            SettingToggleRow(
-                icon = Icons.Outlined.LibraryMusic,
-                title = "Embed cover & tags",
-                subtitle = "Save title, artist & thumbnail inside MP3/M4A (Seal feature)",
-                checked = settings.embedMetadata,
-                onToggle = { onUpdateSettings { s -> s.copy(embedMetadata = !s.embedMetadata) } }
-            )
-        }
-        item {
-            SettingToggleRow(
-                icon = Icons.Outlined.Subtitles,
-                title = "Embed subtitles",
-                subtitle = "Include English captions inside MP4 videos",
-                checked = settings.embedSubtitles,
-                onToggle = { onUpdateSettings { s -> s.copy(embedSubtitles = !s.embedSubtitles) } }
-            )
-        }
-        item {
-            SettingToggleRow(
-                icon = Icons.Outlined.PlaylistPlay,
-                title = "Download full playlists",
-                subtitle = "Save every item when sharing a playlist URL",
-                checked = settings.downloadPlaylist,
-                onToggle = { onUpdateSettings { s -> s.copy(downloadPlaylist = !s.downloadPlaylist) } }
-            )
-        }
-        item {
-            SettingToggleRow(
-                icon = Icons.Outlined.DarkMode,
-                title = "AMOLED pure black",
-                subtitle = "Saves battery on OLED screens",
-                checked = settings.amoledBlack,
-                onToggle = { onUpdateSettings { s -> s.copy(amoledBlack = !s.amoledBlack) } }
-            )
-        }
-
-        // DOWNLOAD TOOLS
-        item { SectionHeader("Download tools", topPadding = 22) }
-        item {
-            SettingToggleRow(
-                icon = Icons.Outlined.VisibilityOff,
-                title = "Incognito mode",
-                subtitle = "Don't save download history (YTDLnis feature)",
-                checked = settings.incognitoMode,
-                onToggle = { onUpdateSettings { s -> s.copy(incognitoMode = !s.incognitoMode) } }
-            )
-        }
-        item {
-            SettingNavRow(
-                icon = Icons.Outlined.SystemUpdate,
-                title = if (updatingEngine) "Updating yt-dlp…" else "Update yt-dlp engine",
-                trailingText = "1000+ sites",
-                onClick = { if (!updatingEngine) onUpdateEngine() }
-            )
-        }
-        item {
-            val configured = settings.auddApiKey.isNotBlank() ||
-                (settings.acrHost.isNotBlank() && settings.acrAccessKey.isNotBlank())
-            SettingNavRow(
-                icon = Icons.Outlined.Key,
-                title = "Music ID API keys",
-                trailingText = if (configured) "Active" else "Optional",
-                onClick = { showApiDialog = true }
-            )
-        }
-
-        // PHONE CLEAN (mirrors attached pic #3 exactly)
-        item { SectionHeader("Phone clean", topPadding = 22) }
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(onClick = onOpenJunkCleaner)
-                    .padding(vertical = 15.dp, horizontal = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
+            GlassBentoCard(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onOpenJunkCleaner
             ) {
-                Icon(Icons.Outlined.CleaningServices, null, tint = AppColors.TextSecondary, modifier = Modifier.size(22.dp))
-                Spacer(Modifier.width(16.dp))
-                Text(
-                    text = "Junk clean",
-                    color = AppColors.TextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f)
-                )
-                // Signature bright yellow pill badge showing real junk MB
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(AppColors.Yellow)
-                        .padding(horizontal = 12.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Outlined.CleaningServices, null, tint = Color.Black, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = formatBytes(junkBytes),
-                        color = Color.Black,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0x2638E8FF)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Outlined.CleaningServices, null, tint = AppColors.Aqua, modifier = Modifier.size(22.dp))
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Storage Vault", color = AppColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (largeBytes > 0) "Includes ${formatBytes(largeBytes)} in large clips" else "Clean cache, thumbnails & temp audio",
+                            color = AppColors.TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(AppColors.Aqua)
+                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(formatBytes(junkBytes), color = Color(0xFF03141C), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
+
+        // Music & Streaming Apps Bento Group
         item {
-            SettingNavRow(
-                icon = Icons.Outlined.FolderOpen,
-                title = "Large files clean",
-                trailingText = if (largeBytes > 0) formatBytes(largeBytes) else "Clean",
-                onClick = onOpenJunkCleaner
-            )
+            GlassBentoCard(modifier = Modifier.fillMaxWidth()) {
+                GroupLabel("Music apps & recognition")
+                SettingNavRow(
+                    icon = Icons.Outlined.LibraryMusic,
+                    title = "Preferred music app",
+                    trailingText = settings.preferredMusicAppLabel,
+                    onClick = { showMusicAppDialog = true }
+                )
+                HorizontalDivider(color = AppColors.Divider)
+                val configured = settings.auddApiKey.isNotBlank() ||
+                    (settings.acrHost.isNotBlank() && settings.acrAccessKey.isNotBlank())
+                SettingNavRow(
+                    icon = Icons.Outlined.Key,
+                    title = "Music ID API keys",
+                    trailingText = if (configured) "Active" else "Free mode",
+                    onClick = { showApiDialog = true }
+                )
+                HorizontalDivider(color = AppColors.Divider)
+                SettingNavRow(
+                    icon = Icons.Outlined.SystemUpdate,
+                    title = if (updatingEngine) "Updating yt-dlp…" else "Update yt-dlp engine",
+                    trailingText = "1000+ sites",
+                    onClick = { if (!updatingEngine) onUpdateEngine() }
+                )
+            }
         }
+
+        // Performance & Downloads Bento Group
         item {
-            SettingNavRow(
-                icon = Icons.Outlined.DeleteOutline,
-                title = "Temp & leftover clean",
-                trailingText = if (tempBytes > 0) formatBytes(tempBytes) else "Clean",
-                onClick = onOpenJunkCleaner
-            )
+            GlassBentoCard(modifier = Modifier.fillMaxWidth()) {
+                GroupLabel("Download & thermal")
+                SettingToggleRow(
+                    icon = Icons.Outlined.AcUnit,
+                    title = "Cool-Down thermal mode",
+                    subtitle = "Caps FFmpeg to 2 threads & stream-copies MP4/M4A",
+                    checked = settings.thermalCooldown,
+                    onToggle = { onUpdateSettings { s -> s.copy(thermalCooldown = !s.thermalCooldown) } }
+                )
+                HorizontalDivider(color = AppColors.Divider)
+                SettingToggleRow(
+                    icon = Icons.Outlined.Album,
+                    title = "Embed cover & tags",
+                    subtitle = "Write title, artist & thumbnail into MP3/M4A",
+                    checked = settings.embedMetadata,
+                    onToggle = { onUpdateSettings { s -> s.copy(embedMetadata = !s.embedMetadata) } }
+                )
+                HorizontalDivider(color = AppColors.Divider)
+                SettingToggleRow(
+                    icon = Icons.Outlined.Subtitles,
+                    title = "Embed subtitles",
+                    subtitle = "Include English captions inside MP4",
+                    checked = settings.embedSubtitles,
+                    onToggle = { onUpdateSettings { s -> s.copy(embedSubtitles = !s.embedSubtitles) } }
+                )
+                HorizontalDivider(color = AppColors.Divider)
+                SettingToggleRow(
+                    icon = Icons.Outlined.PlaylistPlay,
+                    title = "Download playlists",
+                    subtitle = "Save full playlists automatically",
+                    checked = settings.downloadPlaylist,
+                    onToggle = { onUpdateSettings { s -> s.copy(downloadPlaylist = !s.downloadPlaylist) } }
+                )
+                HorizontalDivider(color = AppColors.Divider)
+                SettingToggleRow(
+                    icon = Icons.Outlined.VisibilityOff,
+                    title = "Incognito mode",
+                    subtitle = "Don't save download history",
+                    checked = settings.incognitoMode,
+                    onToggle = { onUpdateSettings { s -> s.copy(incognitoMode = !s.incognitoMode) } }
+                )
+            }
+        }
+
+        // Display Bento Group
+        item {
+            GlassBentoCard(modifier = Modifier.fillMaxWidth()) {
+                GroupLabel("Display")
+                SettingToggleRow(
+                    icon = Icons.Outlined.Contrast,
+                    title = "Deep Abyss OLED",
+                    subtitle = "Darker black backing for Nothing 3a Lite AMOLED",
+                    checked = settings.deepAbyssOled,
+                    onToggle = { onUpdateSettings { s -> s.copy(deepAbyssOled = !s.deepAbyssOled) } }
+                )
+            }
         }
     }
 
@@ -202,16 +200,69 @@ fun SettingsScreen(
             }
         )
     }
+
+    if (showMusicAppDialog) {
+        val apps = remember { MusicAppLauncher.discoverMusicApps(context) }
+        AlertDialog(
+            onDismissRequest = { showMusicAppDialog = false },
+            containerColor = Color(0xFF0A1D2B),
+            title = { Text("Preferred music app", color = AppColors.TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (settings.preferredMusicAppPkg.isBlank()) Color(0x2838E8FF) else Color(0x14FFFFFF))
+                            .clickable {
+                                onUpdateSettings { it.copy(preferredMusicAppPkg = "", preferredMusicAppLabel = "Ask every time") }
+                                showMusicAppDialog = false
+                            }
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Outlined.Tune, null, tint = AppColors.Aqua, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text("Ask every time", color = AppColors.TextPrimary, fontSize = 14.sp)
+                    }
+                    apps.forEach { app ->
+                        val active = settings.preferredMusicAppPkg == app.packageName
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (active) Color(0x2838E8FF) else Color(0x14FFFFFF))
+                                .clickable {
+                                    onUpdateSettings { it.copy(preferredMusicAppPkg = app.packageName, preferredMusicAppLabel = app.label) }
+                                    showMusicAppDialog = false
+                                }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.LibraryMusic, null, tint = AppColors.Aqua, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text(app.label, color = AppColors.TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                            if (active) Icon(Icons.Outlined.Check, null, tint = AppColors.Aqua, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMusicAppDialog = false }) { Text("Done", color = AppColors.Aqua) }
+            }
+        )
+    }
 }
 
 @Composable
-private fun SectionHeader(title: String, topPadding: Int = 6) {
+private fun GroupLabel(text: String) {
     Text(
-        text = title,
-        color = AppColors.TextSecondary,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Medium,
-        modifier = Modifier.padding(top = topPadding.dp, bottom = 8.dp)
+        text = text.uppercase(),
+        color = AppColors.Aqua,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.8.sp,
+        modifier = Modifier.padding(bottom = 8.dp)
     )
 }
 
@@ -225,15 +276,14 @@ private fun SettingNavRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 15.dp, horizontal = 2.dp),
+            .padding(vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, null, tint = AppColors.TextSecondary, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.width(16.dp))
-        Text(title, color = AppColors.TextPrimary, fontSize = 15.sp, modifier = Modifier.weight(1f))
-        Text(trailingText, color = AppColors.TextSecondary, fontSize = 13.sp)
+        Icon(icon, null, tint = AppColors.TextSecondary, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(13.dp))
+        Text(title, color = AppColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        Text(trailingText, color = AppColors.TextSecondary, fontSize = 12.sp)
         Spacer(Modifier.width(4.dp))
         Icon(Icons.Outlined.ChevronRight, null, tint = AppColors.TextMuted, modifier = Modifier.size(18.dp))
     }
@@ -250,15 +300,14 @@ private fun SettingToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onToggle)
-            .padding(vertical = 12.dp, horizontal = 2.dp),
+            .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, null, tint = AppColors.TextSecondary, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.width(16.dp))
+        Icon(icon, null, tint = AppColors.TextSecondary, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(13.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = AppColors.TextPrimary, fontSize = 15.sp)
+            Text(title, color = AppColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             Text(subtitle, color = AppColors.TextMuted, fontSize = 11.sp, lineHeight = 14.sp)
         }
         Spacer(Modifier.width(10.dp))
@@ -266,8 +315,9 @@ private fun SettingToggleRow(
             checked = checked,
             onCheckedChange = { onToggle() },
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.Black,
-                checkedTrackColor = AppColors.Yellow
+                checkedThumbColor = Color(0xFF03141C),
+                checkedTrackColor = AppColors.Aqua,
+                uncheckedTrackColor = Color(0x22FFFFFF)
             )
         )
     }
@@ -286,12 +336,12 @@ private fun ApiKeysDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = AppColors.SurfaceCard,
-        title = { Text("Music ID APIs", color = AppColors.TextPrimary) },
+        containerColor = Color(0xFF0A1D2B),
+        title = { Text("Music ID APIs", color = AppColors.TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "YouTube description tracklists work free without keys. Add AudD or ACRCloud to fingerprint quiet background music.",
+                    "Free AudD demo sampling runs automatically with no key. Add your own ACRCloud or AudD key for full-video background song accuracy.",
                     fontSize = 12.sp,
                     color = AppColors.TextSecondary
                 )
@@ -304,7 +354,7 @@ private fun ApiKeysDialog(
         confirmButton = {
             Button(
                 onClick = { onSave(audd, host, key, secret) },
-                colors = ButtonDefaults.buttonColors(containerColor = AppColors.Yellow, contentColor = Color.Black)
+                colors = ButtonDefaults.buttonColors(containerColor = AppColors.Aqua, contentColor = Color(0xFF03141C))
             ) {
                 Text("Save", fontWeight = FontWeight.Bold)
             }

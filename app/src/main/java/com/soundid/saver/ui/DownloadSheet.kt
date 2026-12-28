@@ -1,5 +1,6 @@
 package com.soundid.saver.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -30,12 +32,8 @@ import com.soundid.saver.data.formatDuration
 import com.soundid.saver.engine.UrlHelper
 
 /**
- * Clean dark bottom-sheet popup matching the Snaptube download sheet aesthetic:
- * - Music: Fast (M4A) & Classic MP3
- * - Video: Fast (360p) & High quality (720p)
- * - More formats -> All MP3 (128/192/320) & MP4 (144p..4K) qualities
- * - Big yellow Download pill button
- * - Quick "Find Songs" action shown strictly for YouTube & Instagram links
+ * Aquatic Liquid Glass Download Bottom Sheet.
+ * Used both inside the main app AND by ShareActivity over YouTube/Instagram/any browser.
  */
 @Composable
 fun DownloadSheetContent(
@@ -50,26 +48,33 @@ fun DownloadSheetContent(
     var selected by remember(preview) { mutableStateOf(preview.quickOptions.firstOrNull()) }
     val showMusicIdShortcut = UrlHelper.isSupportedForMusicId(preview.url) && onFindSongs != null
 
+    val sheetBrush = Brush.verticalGradient(
+        colors = listOf(Color(0xF50B2130), Color(0xF806121B))
+    )
+    val sheetBorder = Brush.linearGradient(
+        colors = listOf(Color(0x7090F0FF), Color(0x18FFFFFF))
+    )
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-            .background(AppColors.SurfaceSheet)
+            .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+            .background(sheetBrush)
+            .border(BorderStroke(1.dp, sheetBorder), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
             .padding(horizontal = 20.dp, vertical = 14.dp)
             .navigationBarsPadding()
     ) {
         // Grab handle
         Box(
             modifier = Modifier
-                .width(38.dp)
+                .width(42.dp)
                 .height(4.dp)
                 .clip(CircleShape)
-                .background(Color(0xFF424242))
+                .background(Color(0x55A5F3FC))
                 .align(Alignment.CenterHorizontally)
         )
         Spacer(Modifier.height(14.dp))
 
-        // Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -82,72 +87,64 @@ fun DownloadSheetContent(
                 fontWeight = FontWeight.Bold
             )
             if (showMusicIdShortcut) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(AppColors.SurfaceElevated)
-                        .clickable { onFindSongs?.invoke() }
-                        .padding(horizontal = 11.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Outlined.GraphicEq, null, tint = AppColors.Yellow, modifier = Modifier.size(15.dp))
+                GlassChip(active = true, onClick = { onFindSongs?.invoke() }) {
+                    Icon(Icons.Outlined.GraphicEq, null, tint = AppColors.Aqua, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text("Find songs", fontSize = 12.sp, color = AppColors.TextPrimary, fontWeight = FontWeight.Medium)
+                    Text("Find songs", fontSize = 12.sp, color = AppColors.TextPrimary, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
 
         Spacer(Modifier.height(12.dp))
 
-        // Compact video preview strip
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(AppColors.SurfaceCard)
-                .padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically
+        // Preview glass strip
+        GlassBentoCard(
+            cornerRadius = 16.dp,
+            contentPadding = PaddingValues(10.dp),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            if (preview.thumbnailUrl.isNotBlank()) {
-                AsyncImage(
-                    model = preview.thumbnailUrl,
-                    contentDescription = preview.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(width = 68.dp, height = 46.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF262626))
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(width = 68.dp, height = 46.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF262626)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Outlined.PlayArrow, null, tint = AppColors.TextSecondary)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (preview.thumbnailUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = preview.thumbnailUrl,
+                        contentDescription = preview.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(width = 72.dp, height = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF102A3A))
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 72.dp, height = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF102A3A)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Outlined.PlayArrow, null, tint = AppColors.Aqua)
+                    }
                 }
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = preview.title,
-                    color = AppColors.TextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = listOfNotNull(
-                        UrlHelper.platformLabel(preview.url),
-                        if (preview.durationSec > 0) formatDuration(preview.durationSec) else null
-                    ).joinToString(" · "),
-                    color = AppColors.TextSecondary,
-                    fontSize = 11.sp
-                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = preview.title,
+                        color = AppColors.TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = listOfNotNull(
+                            UrlHelper.platformLabel(preview.url),
+                            if (preview.durationSec > 0) formatDuration(preview.durationSec) else null
+                        ).joinToString(" · "),
+                        color = AppColors.TextSecondary,
+                        fontSize = 11.sp
+                    )
+                }
             }
         }
 
@@ -158,7 +155,7 @@ fun DownloadSheetContent(
                     .padding(top = 12.dp)
                     .height(3.dp)
                     .clip(CircleShape),
-                color = AppColors.Yellow,
+                color = AppColors.Aqua,
                 trackColor = AppColors.Divider
             )
         }
@@ -166,7 +163,7 @@ fun DownloadSheetContent(
         if (errorText != null) {
             Text(
                 text = errorText,
-                color = AppColors.JunkStrip,
+                color = AppColors.DangerCoral,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 8.dp)
             )
@@ -178,13 +175,13 @@ fun DownloadSheetContent(
             val musicOpts = preview.quickOptions.filter { it.kind == MediaKind.AUDIO }
             val videoOpts = preview.quickOptions.filter { it.kind == MediaKind.VIDEO }
 
-            Text("Music", color = AppColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
+            Text("Music", color = AppColors.Aqua, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 6.dp))
             musicOpts.forEach { opt ->
                 FormatRow(opt, selected = selected?.id == opt.id) { selected = opt }
             }
 
             Spacer(Modifier.height(10.dp))
-            Text("Video", color = AppColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
+            Text("Video", color = AppColors.Aqua, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 6.dp))
             videoOpts.forEach { opt ->
                 FormatRow(opt, selected = selected?.id == opt.id) { selected = opt }
             }
@@ -202,13 +199,12 @@ fun DownloadSheetContent(
 
         HorizontalDivider(color = AppColors.Divider, modifier = Modifier.padding(vertical = 8.dp))
 
-        // More formats row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .clickable { showAllFormats = !showAllFormats }
-                .padding(vertical = 10.dp, horizontal = 2.dp),
+                .padding(vertical = 10.dp, horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -220,32 +216,24 @@ fun DownloadSheetContent(
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = if (showAllFormats) "Back" else "All",
+                    text = if (showAllFormats) "Back" else "All MP3 / 4K",
                     color = AppColors.TextSecondary,
-                    fontSize = 13.sp
+                    fontSize = 12.sp
                 )
-                Icon(Icons.Outlined.ChevronRight, null, tint = AppColors.TextSecondary, modifier = Modifier.size(18.dp))
+                Icon(Icons.Outlined.ChevronRight, null, tint = AppColors.Aqua, modifier = Modifier.size(18.dp))
             }
         }
 
         Spacer(Modifier.height(14.dp))
 
-        // Signature bright yellow pill Download CTA
-        Button(
-            onClick = {
-                selected?.let(onDownload) ?: onDismiss()
-            },
+        AquaPillButton(
             enabled = selected != null,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp),
-            shape = RoundedCornerShape(50),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = AppColors.Yellow,
-                contentColor = Color.Black
-            )
+            onClick = { selected?.let(onDownload) ?: onDismiss() },
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Download", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Icon(Icons.Outlined.Download, null, tint = Color(0xFF03141C), modifier = Modifier.size(19.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Download", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color(0xFF03141C))
         }
         Spacer(Modifier.height(6.dp))
     }
@@ -256,53 +244,49 @@ private fun FormatRow(option: FormatOption, selected: Boolean, onClick: () -> Un
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) Color(0x2238E8FF) else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(vertical = 11.dp, horizontal = 4.dp),
+            .padding(vertical = 10.dp, horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = if (option.kind == MediaKind.AUDIO) Icons.Outlined.MusicNote else Icons.Outlined.SmartDisplay,
-            contentDescription = null,
-            tint = AppColors.TextSecondary,
-            modifier = Modifier.size(21.dp)
-        )
-        Spacer(Modifier.width(14.dp))
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (selected) Color(0x3338E8FF) else Color(0x16FFFFFF)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (option.kind == MediaKind.AUDIO) Icons.Outlined.MusicNote else Icons.Outlined.SmartDisplay,
+                contentDescription = null,
+                tint = if (selected) AppColors.Aqua else AppColors.TextSecondary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = option.label,
-                color = AppColors.TextPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium
-            )
-            Text(
-                text = option.subLabel,
-                color = AppColors.TextMuted,
-                fontSize = 11.sp
-            )
+            Text(option.label, color = AppColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(option.subLabel, color = AppColors.TextMuted, fontSize = 11.sp)
         }
         if (option.estimatedBytes > 0) {
             Text(
                 text = "~${formatBytes(option.estimatedBytes)}",
                 color = AppColors.TextSecondary,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(end = 14.dp)
+                fontSize = 12.sp,
+                modifier = Modifier.padding(end = 12.dp)
             )
         }
         Box(
             modifier = Modifier
                 .size(22.dp)
                 .clip(CircleShape)
-                .background(if (selected) AppColors.Yellow else Color.Transparent)
-                .border(
-                    width = 1.6.dp,
-                    color = if (selected) AppColors.Yellow else Color(0xFF666666),
-                    shape = CircleShape
-                ),
+                .background(if (selected) AppColors.Aqua else Color.Transparent)
+                .border(1.6.dp, if (selected) AppColors.Aqua else Color(0x55FFFFFF), CircleShape),
             contentAlignment = Alignment.Center
         ) {
             if (selected) {
-                Icon(Icons.Outlined.Check, null, tint = Color.Black, modifier = Modifier.size(14.dp))
+                Icon(Icons.Outlined.Check, null, tint = Color(0xFF03141C), modifier = Modifier.size(14.dp))
             }
         }
     }

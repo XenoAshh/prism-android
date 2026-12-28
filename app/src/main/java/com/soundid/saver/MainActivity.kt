@@ -16,6 +16,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -30,7 +32,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
@@ -99,12 +103,11 @@ private fun MainApp(initialMusicUrl: String) {
     var musicError by remember { mutableStateOf<String?>(null) }
     var musicTracks by remember { mutableStateOf<List<DetectedTrack>>(emptyList()) }
 
-    // Junk Cleaner state (real scanned sizes!)
+    // Storage Vault state
     var junkCategories by remember { mutableStateOf<List<JunkCategory>>(emptyList()) }
     var junkScanning by remember { mutableStateOf(false) }
     var updatingEngine by remember { mutableStateOf(false) }
 
-    // Notification permission on Android 13+ & optional crash log recovery
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(Unit) {
         runCatching {
@@ -148,12 +151,10 @@ private fun MainApp(initialMusicUrl: String) {
             allOptions = DownloadEngine.allQualityOptions()
         )
         scope.launch {
-            withTimeoutOrNull(12_000L) {
-                app.engineReady.first { it }
-            }
+            withTimeoutOrNull(12_000L) { app.engineReady.first { it } }
             runCatching { DownloadEngine.fetchPreview(clean) }
                 .onSuccess { sheetPreview = it }
-                .onFailure { sheetError = it.message?.take(120) ?: "Could not fetch video info — you can still try downloading." }
+                .onFailure { sheetError = it.message?.take(120) ?: "Using quick formats" }
             sheetLoading = false
         }
     }
@@ -168,10 +169,8 @@ private fun MainApp(initialMusicUrl: String) {
         musicError = null
         musicTracks = emptyList()
         scope.launch {
-            musicStatus = if (engineReady) "Fetching audio…" else "Initializing engine…"
-            withTimeoutOrNull(12_000L) {
-                app.engineReady.first { it }
-            }
+            musicStatus = if (engineReady) "Starting scan…" else "Preparing engine…"
+            withTimeoutOrNull(12_000L) { app.engineReady.first { it } }
             MusicRecognizer.scan(context, clean, settings) { msg, pct ->
                 musicStatus = msg
                 musicProgress = pct
@@ -186,13 +185,13 @@ private fun MainApp(initialMusicUrl: String) {
 
     val totalJunkBytes = junkCategories.filter { it.id != "large" }.sumOf { it.totalBytes }
     val largeBytes = junkCategories.firstOrNull { it.id == "large" }?.totalBytes ?: 0L
-    val tempBytes = junkCategories.firstOrNull { it.id == "temp" }?.totalBytes ?: 0L
 
-    SoundIDTheme(amoledBlack = settings.amoledBlack) {
+    SoundIDTheme(deepAbyssOled = settings.deepAbyssOled) {
         if (showJunkScreen) {
             JunkCleanerScreen(
                 categories = junkCategories,
                 scanning = junkScanning,
+                deepAbyssOled = settings.deepAbyssOled,
                 onToggleExpand = { id ->
                     junkCategories = junkCategories.map { if (it.id == id) it.copy(expanded = !it.expanded) else it }
                 },
@@ -216,7 +215,7 @@ private fun MainApp(initialMusicUrl: String) {
                         val freed = JunkCleaner.cleanSelected(junkCategories)
                         Toast.makeText(context, "Cleaned ${formatBytes(freed)}", Toast.LENGTH_SHORT).show()
                         junkScanning = true
-                        junkCategories = JunkCleaner.scan(context)
+                        junkCategories = runCatching { JunkCleaner.scan(context) }.getOrDefault(emptyList())
                         junkScanning = false
                     }
                 },
@@ -225,157 +224,219 @@ private fun MainApp(initialMusicUrl: String) {
             return@SoundIDTheme
         }
 
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
-            bottomBar = {
-                NavigationBar(
-                    containerColor = if (settings.amoledBlack) Color.Black else Color(0xFF141414),
-                    tonalElevation = 0.dp
-                ) {
-                    NavigationBarItem(
-                        selected = tab == Tab.DOWNLOAD,
-                        onClick = { tab = Tab.DOWNLOAD },
-                        icon = { Icon(Icons.Outlined.Download, null) },
-                        label = { Text("Download") },
-                        colors = navItemColors()
-                    )
-                    NavigationBarItem(
-                        selected = tab == Tab.MUSIC_ID,
-                        onClick = { tab = Tab.MUSIC_ID },
-                        icon = { Icon(Icons.Outlined.GraphicEq, null) },
-                        label = { Text("Music ID") },
-                        colors = navItemColors()
-                    )
-                    NavigationBarItem(
-                        selected = tab == Tab.SETTINGS,
-                        onClick = {
-                            tab = Tab.SETTINGS
-                            scope.launch { junkCategories = JunkCleaner.scan(context) }
-                        },
-                        icon = { Icon(Icons.Outlined.Settings, null) },
-                        label = { Text("Settings") },
-                        colors = navItemColors()
-                    )
-                }
-            }
-        ) { innerPadding ->
+        AquaticBackground(deepAbyssOled = settings.deepAbyssOled) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding)
+                    .statusBarsPadding()
             ) {
                 when (tab) {
                     Tab.DOWNLOAD -> {
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(horizontal = 18.dp),
-                            contentPadding = PaddingValues(top = 14.dp, bottom = 28.dp),
+                                .padding(horizontal = 16.dp),
+                            contentPadding = PaddingValues(top = 14.dp, bottom = 112.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            item {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Image(
-                                        painter = painterResource(R.drawable.ic_launcher_fg),
-                                        contentDescription = "SoundID",
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                    )
-                                    Spacer(Modifier.width(12.dp))
-                                    Column {
-                                        Text("SoundID", color = AppColors.TextPrimary, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                                        Text("Any website · MP3 & MP4 all qualities", color = AppColors.TextSecondary, fontSize = 12.sp)
-                                    }
-                                }
-                            }
-
-                            item {
-                                OutlinedTextField(
-                                    value = dlUrl,
-                                    onValueChange = { dlUrl = it },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    placeholder = { Text("Paste YouTube, Instagram, TikTok, any link…", color = AppColors.TextMuted) },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
-                                    trailingIcon = {
-                                        IconButton(onClick = { pasteUrl { dlUrl = it } }) {
-                                            Icon(Icons.Outlined.ContentPaste, contentDescription = "Paste", tint = AppColors.Yellow)
-                                        }
-                                    },
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = AppColors.Yellow,
-                                        unfocusedBorderColor = AppColors.Divider,
-                                        focusedContainerColor = AppColors.SurfaceCard,
-                                        unfocusedContainerColor = AppColors.SurfaceCard
-                                    )
-                                )
-                            }
-
-                            item {
-                                Button(
-                                    onClick = { openDownloadSheet(dlUrl) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(50.dp),
-                                    shape = RoundedCornerShape(50),
-                                    colors = ButtonDefaults.buttonColors(containerColor = AppColors.Yellow, contentColor = Color.Black)
-                                ) {
-                                    Icon(Icons.Outlined.Download, null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Choose Format & Download", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-
+                            // Clean Hero Brand Row
                             item {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(AppColors.SurfaceCard)
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .padding(horizontal = 2.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Icon(Icons.Outlined.AcUnit, null, tint = AppColors.SuccessGreen, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(
-                                        text = if (settings.thermalCooldown) "Cool-Down active · stream copy & low CPU heat" else "High-speed mode",
-                                        color = AppColors.TextSecondary,
-                                        fontSize = 12.sp
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Image(
+                                            painter = painterResource(R.drawable.ic_launcher_fg),
+                                            contentDescription = "SoundID",
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(RoundedCornerShape(13.dp))
+                                                .border(1.dp, Color(0x44B8F2FF), RoundedCornerShape(13.dp))
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Column {
+                                            Text("SoundID", color = AppColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                                            Text("Media Saver · MP3 & MP4 4K", color = AppColors.TextSecondary, fontSize = 12.sp)
+                                        }
+                                    }
+                                    GlassChip(active = engineReady) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(if (engineReady) AppColors.SuccessMint else AppColors.WarnAmber)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            if (engineReady) "Ready" else "Loading",
+                                            color = AppColors.TextPrimary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                 }
                             }
 
+                            // Main Link Bento Card
+                            item {
+                                GlassBentoCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
+                                    Text(
+                                        "Save from any link",
+                                        color = AppColors.TextPrimary,
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        "YouTube, Instagram, TikTok, X, Reddit & 1000+ sites",
+                                        color = AppColors.TextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                    Spacer(Modifier.height(14.dp))
+                                    OutlinedTextField(
+                                        value = dlUrl,
+                                        onValueChange = { dlUrl = it },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        placeholder = { Text("Paste video link…", color = AppColors.TextMuted, fontSize = 14.sp) },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(16.dp),
+                                        trailingIcon = {
+                                            IconButton(onClick = { pasteUrl { dlUrl = it } }) {
+                                                Icon(Icons.Outlined.ContentPaste, contentDescription = "Paste", tint = AppColors.Aqua)
+                                            }
+                                        },
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = AppColors.Aqua,
+                                            unfocusedBorderColor = Color(0x33FFFFFF),
+                                            focusedContainerColor = Color(0x3305131E),
+                                            unfocusedContainerColor = Color(0x2805131E),
+                                            focusedTextColor = AppColors.TextPrimary,
+                                            unfocusedTextColor = AppColors.TextPrimary
+                                        )
+                                    )
+                                    Spacer(Modifier.height(12.dp))
+                                    AquaPillButton(
+                                        onClick = { openDownloadSheet(dlUrl) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(Icons.Outlined.Download, null, tint = Color(0xFF03141C), modifier = Modifier.size(19.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Choose Format & Download", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color(0xFF03141C))
+                                    }
+                                }
+                            }
+
+                            // 2-Column Symmetric Bento Utility Tiles (Thermal Shield + Storage Vault)
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    GlassBentoCard(
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            scope.launch {
+                                                prefs.update { it.copy(thermalCooldown = !it.thermalCooldown) }
+                                            }
+                                        }
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(RoundedCornerShape(11.dp))
+                                                .background(
+                                                    if (settings.thermalCooldown) Color(0x262EE6B8) else Color(0x26FFC857)
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.AcUnit,
+                                                null,
+                                                tint = if (settings.thermalCooldown) AppColors.SuccessMint else AppColors.WarnAmber,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                        Spacer(Modifier.height(12.dp))
+                                        Text(
+                                            if (settings.thermalCooldown) "Cool-Down" else "Turbo",
+                                            color = AppColors.TextPrimary,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            if (settings.thermalCooldown) "2T · zero heat" else "4T · max speed",
+                                            color = AppColors.TextSecondary,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+
+                                    GlassBentoCard(
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            showJunkScreen = true
+                                            scope.launch {
+                                                junkScanning = true
+                                                junkCategories = runCatching { JunkCleaner.scan(context) }.getOrDefault(emptyList())
+                                                junkScanning = false
+                                            }
+                                        }
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(RoundedCornerShape(11.dp))
+                                                .background(Color(0x2638E8FF)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Outlined.CleaningServices, null, tint = AppColors.Aqua, modifier = Modifier.size(19.dp))
+                                        }
+                                        Spacer(Modifier.height(12.dp))
+                                        Text(
+                                            formatBytes(totalJunkBytes),
+                                            color = AppColors.TextPrimary,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text("Storage Vault", color = AppColors.TextSecondary, fontSize = 11.sp)
+                                    }
+                                }
+                            }
+
+                            // Queue / History Header
                             item {
                                 Text(
                                     text = "Downloads (${tasks.size})",
                                     color = AppColors.TextSecondary,
                                     fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.padding(top = 8.dp)
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                                 )
                             }
 
                             if (tasks.isEmpty()) {
                                 item {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(AppColors.SurfaceCard)
-                                            .padding(24.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            "Tip: Tap Share → SoundID in YouTube, Instagram, or any browser for the instant bottom popup.",
-                                            color = AppColors.TextMuted,
-                                            fontSize = 13.sp
-                                        )
+                                    GlassBentoCard(modifier = Modifier.fillMaxWidth()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Icon(Icons.Outlined.IosShare, null, tint = AppColors.Aqua, modifier = Modifier.size(22.dp))
+                                            Text(
+                                                "Tap Share → SoundID inside YouTube, Instagram, or Chrome for the instant popup sheet.",
+                                                color = AppColors.TextSecondary,
+                                                fontSize = 12.sp,
+                                                lineHeight = 17.sp
+                                            )
+                                        }
                                     }
                                 }
                             } else {
                                 items(tasks, key = { it.id }) { task ->
-                                    DownloadTaskRow(task) { DownloadEngine.cancelTask(task.id) }
+                                    DownloadTaskCard(task) { DownloadEngine.cancelTask(task.id) }
                                 }
                             }
                         }
@@ -389,15 +450,20 @@ private fun MainApp(initialMusicUrl: String) {
                         progress = musicProgress,
                         errorText = musicError,
                         tracks = musicTracks,
+                        settings = settings,
                         onScan = { runMusicScan() },
-                        onPaste = { pasteUrl { musicUrl = it } }
+                        onPaste = { pasteUrl { musicUrl = it } },
+                        onSavePreferredApp = { pkg, label ->
+                            scope.launch {
+                                prefs.update { it.copy(preferredMusicAppPkg = pkg, preferredMusicAppLabel = label) }
+                            }
+                        }
                     )
 
                     Tab.SETTINGS -> SettingsScreen(
                         settings = settings,
                         junkBytes = totalJunkBytes,
                         largeBytes = largeBytes,
-                        tempBytes = tempBytes,
                         updatingEngine = updatingEngine,
                         onUpdateSettings = { transform -> scope.launch { prefs.update(transform) } },
                         onUpdateEngine = {
@@ -416,20 +482,35 @@ private fun MainApp(initialMusicUrl: String) {
                             showJunkScreen = true
                             scope.launch {
                                 junkScanning = true
-                                junkCategories = JunkCleaner.scan(context)
+                                junkCategories = runCatching { JunkCleaner.scan(context) }.getOrDefault(emptyList())
                                 junkScanning = false
                             }
                         }
                     )
                 }
+
+                // Floating Aquatic Glass Pill Bottom Navigation Bar
+                FloatingGlassBottomBar(
+                    current = tab,
+                    onSelect = { next ->
+                        tab = next
+                        if (next == Tab.SETTINGS || next == Tab.DOWNLOAD) {
+                            scope.launch { junkCategories = runCatching { JunkCleaner.scan(context) }.getOrDefault(emptyList()) }
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 14.dp, start = 20.dp, end = 20.dp)
+                )
             }
         }
 
-        // Bottom Sheet popup inside main app (exact same sheet used by ShareActivity)
+        // Download Bottom Sheet
         sheetPreview?.let { preview ->
             ModalBottomSheet(
                 onDismissRequest = { sheetPreview = null },
-                containerColor = AppColors.SurfaceSheet,
+                containerColor = Color.Transparent,
                 dragHandle = null
             ) {
                 DownloadSheetContent(
@@ -458,24 +539,15 @@ private fun MainApp(initialMusicUrl: String) {
                 )
             }
         }
-        // Copyable crash report dialog (only shown if a previous run crashed)
+
         crashLogText?.let { trace ->
             AlertDialog(
                 onDismissRequest = { crashLogText = null },
-                containerColor = AppColors.SurfaceCard,
+                containerColor = Color(0xFF0A1D2B),
                 title = { Text("Last crash report", color = AppColors.TextPrimary) },
                 text = {
-                    Column(
-                        modifier = Modifier
-                            .heightIn(max = 280.dp)
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                        Text(
-                            text = trace,
-                            color = AppColors.TextSecondary,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
+                    Column(modifier = Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
+                        Text(trace, color = AppColors.TextSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                     }
                 },
                 confirmButton = {
@@ -483,13 +555,11 @@ private fun MainApp(initialMusicUrl: String) {
                         onClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("SoundID crash", trace))
-                            Toast.makeText(context, "Crash report copied", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Copied crash report", Toast.LENGTH_SHORT).show()
                             crashLogText = null
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = AppColors.Yellow, contentColor = Color.Black)
-                    ) {
-                        Text("Copy", fontWeight = FontWeight.Bold)
-                    }
+                        colors = ButtonDefaults.buttonColors(containerColor = AppColors.Aqua, contentColor = Color(0xFF03141C))
+                    ) { Text("Copy", fontWeight = FontWeight.Bold) }
                 },
                 dismissButton = {
                     TextButton(onClick = { crashLogText = null }) { Text("Close", color = AppColors.TextSecondary) }
@@ -500,34 +570,74 @@ private fun MainApp(initialMusicUrl: String) {
 }
 
 @Composable
-private fun navItemColors() = NavigationBarItemDefaults.colors(
-    selectedIconColor = AppColors.Yellow,
-    selectedTextColor = AppColors.Yellow,
-    unselectedIconColor = AppColors.TextSecondary,
-    unselectedTextColor = AppColors.TextSecondary,
-    indicatorColor = Color.Transparent
-)
+private fun FloatingGlassBottomBar(
+    current: Tab,
+    onSelect: (Tab) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val barBg = Brush.horizontalGradient(
+        listOf(Color(0xD80A1F2D), Color(0xE00C2B3A), Color(0xD80A1F2D))
+    )
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(barBg)
+            .border(1.dp, Color(0x55B8F2FF), CircleShape)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        GlassNavItem(Icons.Outlined.Download, "Download", current == Tab.DOWNLOAD) { onSelect(Tab.DOWNLOAD) }
+        GlassNavItem(Icons.Outlined.GraphicEq, "Music ID", current == Tab.MUSIC_ID) { onSelect(Tab.MUSIC_ID) }
+        GlassNavItem(Icons.Outlined.Settings, "Settings", current == Tab.SETTINGS) { onSelect(Tab.SETTINGS) }
+    }
+}
 
 @Composable
-private fun DownloadTaskRow(task: DownloadTask, onCancel: () -> Unit) {
-    Column(
+private fun GlassNavItem(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
         modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(AppColors.SurfaceCard)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .clip(CircleShape)
+            .background(if (active) Color(0x3638E8FF) else Color.Transparent)
+            .then(if (active) Modifier.border(0.8.dp, Color(0x7038E8FF), CircleShape) else Modifier)
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (active) 18.dp else 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
+        Icon(icon, contentDescription = label, tint = if (active) AppColors.Aqua else AppColors.TextSecondary, modifier = Modifier.size(19.dp))
+        if (active) {
+            Spacer(Modifier.width(6.dp))
+            Text(label, color = AppColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun DownloadTaskCard(task: DownloadTask, onCancel: () -> Unit) {
+    GlassBentoCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp, contentPadding = PaddingValues(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = if (task.option.kind == MediaKind.AUDIO) Icons.Outlined.MusicNote else Icons.Outlined.SmartDisplay,
-                contentDescription = null,
-                tint = AppColors.Yellow,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(Modifier.width(10.dp))
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(Color(0x2638E8FF)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (task.option.kind == MediaKind.AUDIO) Icons.Outlined.MusicNote else Icons.Outlined.SmartDisplay,
+                    contentDescription = null,
+                    tint = AppColors.Aqua,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(task.title, color = AppColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(task.title, color = AppColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("${task.option.label} · ${task.statusLine}", color = AppColors.TextSecondary, fontSize = 11.sp, maxLines = 1)
             }
             if (task.status == DownloadStatus.RUNNING || task.status == DownloadStatus.QUEUED) {
@@ -537,14 +647,15 @@ private fun DownloadTaskRow(task: DownloadTask, onCancel: () -> Unit) {
             }
         }
         if (task.status == DownloadStatus.RUNNING) {
+            Spacer(Modifier.height(8.dp))
             LinearProgressIndicator(
                 progress = { task.progress },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(4.dp)
                     .clip(CircleShape),
-                color = AppColors.Yellow,
-                trackColor = AppColors.Divider
+                color = AppColors.Aqua,
+                trackColor = Color(0x22FFFFFF)
             )
         }
     }

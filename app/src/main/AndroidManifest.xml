@@ -9,6 +9,34 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
 
+    <!-- Android 11–15 package visibility so we can detect Spotify & Spotify-alternative apps (Echo Music, Spotishit, YT Music, etc.) -->
+    <queries>
+        <intent>
+            <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" android:host="open.spotify.com" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="spotify" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" android:host="music.youtube.com" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.APP_MUSIC" />
+        </intent>
+        <package android:name="com.spotify.music" />
+        <package android:name="echo.music.iad1tya" />
+        <package android:name="iad1tya.echo.music" />
+        <package android:name="com.google.android.apps.youtube.music" />
+        <package android:name="com.apple.android.music" />
+    </queries>
+
     <application
         android:name=".SoundIDApp"
         android:allowBackup="true"
@@ -32,7 +60,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Transparent Share-Sheet Bottom Popup Activity (mirrors Snaptube share popup) -->
+        <!-- Transparent Share-Sheet Bottom Popup Activity -->
         <activity
             android:name=".ShareActivity"
             android:exported="true"

@@ -49,14 +49,22 @@ data class DetectedTrack(
     val title: String,
     val artist: String,
     val album: String = "",
+    val coverUrl: String = "",
     val startSec: Long,
     val endSec: Long,
     val confidence: Int,
     val source: String,
     val spotifyUrl: String,
-    val youtubeUrl: String,
+    val youtubeSongUrl: String,      // Opens ORIGINAL song search on YouTube (NOT the video timeline)
+    val videoTimestampUrl: String,   // Opens the source video at the exact timestamp
     val appleUrl: String,
-    val colorHex: Long
+    val colorHex: Long,
+    val isUnknown: Boolean = false
+)
+
+data class MusicAppTarget(
+    val packageName: String,
+    val label: String
 )
 
 data class JunkFileEntry(
