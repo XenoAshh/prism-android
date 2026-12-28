@@ -98,7 +98,7 @@ fun JunkCleanerScreen(
                 }
                 Text(
                     text = if (scanning) "Scanning safe app cache & leftovers…" else "junk files",
-                    color = Color.White.copy(alpha = 0.92),
+                    color = Color.White.copy(alpha = 0.92f),
                     fontSize = 15.sp
                 )
             }

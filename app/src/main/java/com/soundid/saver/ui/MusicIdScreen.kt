@@ -181,7 +181,7 @@ fun MusicIdScreen(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color(trk.colorHex).copy(alpha = 0.22)),
+                            .background(Color(trk.colorHex).copy(alpha = 0.22f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.Outlined.MusicNote, null, tint = Color(trk.colorHex))

@@ -105,14 +105,25 @@ object MusicRecognizer {
                 onStatus("Scanning ${formatSec(t)}–${formatSec(end)}…", pct)
 
                 val chunkFile = File(scratchDir, "chunk_$idx.mp3")
-                // Low CPU thread cap (-threads 2) prevents heating during fingerprinting
-                val ffArgs = arrayOf(
-                    "-y", "-threads", "2", "-ss", "$t", "-t", "${(end - t).coerceAtLeast(4)}",
-                    "-i", downloaded.absolutePath,
-                    "-ac", "1", "-ar", "44100", "-b:a", "64k",
-                    chunkFile.absolutePath
-                )
-                runCatching { FFmpeg.getInstance().execute(ffArgs) }
+                // Invoke bundled ffmpeg binary directly with -threads 2 to avoid phone heating
+                val ffmpegBin = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+                if (ffmpegBin.exists()) {
+                    val cmd = listOf(
+                        ffmpegBin.absolutePath,
+                        "-y", "-threads", "2",
+                        "-ss", "$t", "-t", "${(end - t).coerceAtLeast(4)}",
+                        "-i", downloaded.absolutePath,
+                        "-ac", "1", "-ar", "44100", "-b:a", "64k",
+                        chunkFile.absolutePath
+                    )
+                    runCatching {
+                        val pb = ProcessBuilder(cmd).redirectErrorStream(true)
+                        pb.environment()["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
+                        pb.start().waitFor()
+                    }
+                } else {
+                    downloaded.copyTo(chunkFile, overwrite = true)
+                }
 
                 if (chunkFile.exists() && chunkFile.length() > 500) {
                     val hit = if (hasAcr) {
