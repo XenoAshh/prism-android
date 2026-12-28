@@ -432,7 +432,7 @@ object MusicRecognizer {
     private fun decodeFullAudioStereo(
         ffmpegBin: File,
         libDir: String,
-        input: File,
+        inputSpec: String,
         outputPcm: File,
         maxSec: Long
     ): DecodeInfo {
@@ -442,7 +442,7 @@ object MusicRecognizer {
                 ffmpegBin.absolutePath,
                 "-y", "-threads", "0",
                 "-t", "$maxSec",
-                "-i", input.absolutePath,
+                "-i", inputSpec,
                 "-vn", "-ac", "2", "-ar", "$SAMPLE_RATE",
                 "-f", "s16le", "-acodec", "pcm_s16le",
                 outputPcm.absolutePath
@@ -461,7 +461,7 @@ object MusicRecognizer {
                 ffmpegBin.absolutePath,
                 "-y", "-threads", "0",
                 "-t", "$maxSec",
-                "-i", input.absolutePath,
+                "-i", inputSpec,
                 "-vn", "-ac", "1", "-ar", "$SAMPLE_RATE",
                 "-f", "s16le", "-acodec", "pcm_s16le",
                 outputPcm.absolutePath

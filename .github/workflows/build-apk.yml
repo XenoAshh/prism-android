@@ -27,7 +27,7 @@ jobs:
 
       - name: Prepare Release Assets (APK + Open Source archive)
         run: |
-          TAG="v2.3.0"
+          TAG="v2.4.0"
           mkdir -p release-assets
           cp app/build/outputs/apk/release/*.apk "release-assets/SoundID-${TAG}-arm64.apk"
           git archive --format=zip --prefix="soundid-android-${TAG}/" -o "release-assets/SoundID-${TAG}-source.zip" HEAD
@@ -36,31 +36,32 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SoundID-v2.3.0-arm64-release
-          path: release-assets/SoundID-v2.3.0-arm64.apk
+          name: SoundID-v2.4.0-arm64-release
+          path: release-assets/SoundID-v2.4.0-arm64.apk
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v2.3.0"
+          TAG="v2.4.0"
           cat <<'EOF' > /tmp/release-notes.md
-          SoundID v2.3.0 — **Pure-Kotlin YouTube Audio Fetcher (Fixes Jio 5G+ `[Errno 7]` Forever)**
+          SoundID v2.4.0 — **NewPipeExtractor v0.27.2 + HLS Fallback (Fixes YouTube `HTTP 403`)**
 
           ### What's Fixed (Universal Video Downloader untouched!)
-          - **Eliminated `[Errno 7] No address associated with hostname` on Jio 5G+**:
-            - Added [`YouTubeAudioFetcher.kt`](https://github.com/XenoAshh/soundid-android/blob/main/app/src/main/java/com/soundid/saver/engine/YouTubeAudioFetcher.kt) — fetches YouTube audio **100% natively in Kotlin via `OkHttp`** using YouTube's 2026 InnerTube API (`VISIONOS`, `ANDROID_VR`, `IOS`, `ANDROID`), **completely bypassing `youtubedl-android`'s `libpython.so` binary** for YouTube Music ID!
-            - Includes built-in **Cloudflare (`1.1.1.1`) & Google (`8.8.8.8`) DNS-over-HTTPS fallback** using raw IP literals so YouTube, Shazam, iTunes, and Deezer resolve even when carrier DNS hiccups.
-            - Downloads compact M4A audio in **2 MB `Range` chunks** (~5× faster than before, no CDN throttling).
-          - Falls back to `yt-dlp` only for Instagram links or if all 4 InnerTube clients fail.
+          - **Fixed YouTube `HTTP Error 403: Forbidden` in Music ID**:
+            - Added **NewPipeExtractor v0.27.2** (Dec 2026) running natively on-device via Rhino JS — solves YouTube's signature & `n`-parameter challenges with **zero API keys, zero Python, and zero `[Errno 7]` DNS errors**.
+            - Reordered InnerTube fallback clients to try `ANDROID_VR`, `IOS`, and `ANDROID` **before** `VISIONOS` (working around late-2026 `VISIONOS` 403 regression `yt-dlp#18323`).
+            - Added **direct HLS manifest (`manifest.googlevideo.com/...m3u8`) streaming into `libffmpeg.so`** when direct adaptive audio URLs return 403.
+            - Updated `yt-dlp` fallback client list to `android,tv_samsung,mweb` (only used for Instagram or if both NewPipe & InnerTube fail).
+          - Keeps live-tested `ShazamSignature.kt`, `L − R` voiceover removal, peak normalization, live streaming cards, and iTunes/Deezer HD cover art.
 
           ### Assets
-          - **SoundID-v2.3.0-arm64.apk** — Installable Android APK (`arm64-v8a`, Android 8.0+)
-          - **SoundID-v2.3.0-source.zip** — Complete open-source archive
+          - **SoundID-v2.4.0-arm64.apk** — Installable Android APK (`arm64-v8a`, Android 8.0+)
+          - **SoundID-v2.4.0-source.zip** — Complete open-source archive
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
             gh release edit "$TAG" --notes-file /tmp/release-notes.md
           else
-            gh release create "$TAG" release-assets/* --title "SoundID v2.3.0 — Native InnerTube Music ID" --notes-file /tmp/release-notes.md --latest
+            gh release create "$TAG" release-assets/* --title "SoundID v2.4.0 — Zero-403 NewPipeExtractor Music ID" --notes-file /tmp/release-notes.md --latest
           fi

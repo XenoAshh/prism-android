@@ -79,4 +79,7 @@ dependencies {
     // On-device yt-dlp + FFmpeg (same engine powering Seal & YTDLnis)
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
+
+    // Native Kotlin/JVM YouTube stream extraction for Music ID (solves JS cipher/n-param without Python)
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.2")
 }

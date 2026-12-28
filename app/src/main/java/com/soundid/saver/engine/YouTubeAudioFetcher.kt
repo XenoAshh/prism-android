@@ -7,6 +7,13 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.downloader.Downloader
+import org.schabi.newpipe.extractor.downloader.Request as NpRequest
+import org.schabi.newpipe.extractor.downloader.Response as NpResponse
+import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import org.schabi.newpipe.extractor.stream.StreamInfo
 import java.io.File
 import java.io.FileOutputStream
 import java.net.InetAddress
@@ -16,11 +23,14 @@ import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
 
 /**
- * Pure-Kotlin YouTube audio fetcher built on Android's OkHttp + DNS-over-HTTPS fallback.
+ * Pure-Kotlin YouTube audio fetcher for Music ID (zero API keys, zero Python).
  *
- * Completely bypasses youtubedl-android's bundled libpython.so binary for Music ID,
- * eliminating `[Errno 7] No address associated with hostname` errors on Jio 5G+ India
- * and downloading compact audio streams ~5x faster directly via YouTube's InnerTube API.
+ * Layer 1: NewPipeExtractor v0.27.2 (Rhino JS solves YouTube's signature & `n`-parameter natively,
+ *          same engine powering NewPipe, TubeFy & LibreTube) backed by OkHttp + DoH (1.1.1.1 / 8.8.8.8).
+ * Layer 2: Direct InnerTube clients (ANDROID_VR, IOS, ANDROID, VISIONOS) — reordered to avoid
+ *          the late-2026 VISIONOS 403 regression (yt-dlp#18323).
+ * Layer 3: HLS manifest URL fallback (`manifest.googlevideo.com/...m3u8`), which bypasses
+ *          HTTP 403 errors on direct adaptive googlevideo URLs when passed to libffmpeg.so.
  */
 object YouTubeAudioFetcher {
 
@@ -28,6 +38,9 @@ object YouTubeAudioFetcher {
         Pattern.compile("(?:youtu\\.be/|youtube\\.com/(?:watch\\?(?:.*&)?v=|shorts/|embed/|live/))([A-Za-z0-9_-]{11})"),
         Pattern.compile("^[A-Za-z0-9_-]{11}$")
     )
+
+    private const val WEB_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0"
 
     private data class InnerTubeClient(
         val name: String,
@@ -41,19 +54,8 @@ object YouTubeAudioFetcher {
         val androidSdkVersion: Int? = null
     )
 
-    // Verified 2026 InnerTube client specs (matches yt-dlp 2026.12.12).
-    // These clients return direct signed audio URLs with zero JS decryption needed.
+    // ANDROID_VR / IOS / ANDROID first; VISIONOS last due to late-2026 HTTP 403 regression (yt-dlp#18323)
     private val CLIENTS = listOf(
-        InnerTubeClient(
-            name = "VISIONOS",
-            clientId = "101",
-            version = "1.02",
-            userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
-            osName = "visionOS",
-            osVersion = "26.5.23O471",
-            deviceMake = "Apple",
-            deviceModel = "RealityDevice17,1"
-        ),
         InnerTubeClient(
             name = "ANDROID_VR",
             clientId = "28",
@@ -83,6 +85,16 @@ object YouTubeAudioFetcher {
             osName = "Android",
             osVersion = "11",
             androidSdkVersion = 30
+        ),
+        InnerTubeClient(
+            name = "VISIONOS",
+            clientId = "101",
+            version = "1.02",
+            userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+            osName = "visionOS",
+            osVersion = "26.5.23O471",
+            deviceMake = "Apple",
+            deviceModel = "RealityDevice17,1"
         )
     )
 
@@ -150,12 +162,55 @@ object YouTubeAudioFetcher {
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
 
+    @Volatile
+    private var newPipeInitialized = false
+
+    private fun ensureNewPipe() {
+        if (newPipeInitialized) return
+        synchronized(this) {
+            if (newPipeInitialized) return
+            val downloader = object : Downloader() {
+                override fun execute(request: NpRequest): NpResponse {
+                    val body = request.dataToSend()?.toRequestBody()
+                    val builder = Request.Builder()
+                        .method(request.httpMethod(), body)
+                        .url(request.url())
+                        .header("User-Agent", WEB_UA)
+                    request.headers().forEach { (name, values) ->
+                        when {
+                            values.size > 1 -> {
+                                builder.removeHeader(name)
+                                values.forEach { builder.addHeader(name, it) }
+                            }
+                            values.size == 1 -> builder.header(name, values[0])
+                        }
+                    }
+                    client.newCall(builder.build()).execute().use { resp ->
+                        if (resp.code == 429) {
+                            throw ReCaptchaException("reCaptcha Challenge requested", request.url())
+                        }
+                        return NpResponse(
+                            resp.code,
+                            resp.message,
+                            resp.headers.toMultimap(),
+                            resp.body?.string(),
+                            resp.request.url.toString()
+                        )
+                    }
+                }
+            }
+            NewPipe.init(downloader)
+            newPipeInitialized = true
+        }
+    }
+
     data class FetchOutcome(
         val audioFile: File?,
-        val durationSec: Long,
-        val description: String,
-        val title: String,
-        val error: String?
+        val hlsUrl: String? = null,
+        val durationSec: Long = 0L,
+        val description: String = "",
+        val title: String = "",
+        val error: String? = null
     )
 
     fun extractVideoId(url: String): String? {
@@ -172,13 +227,65 @@ object YouTubeAudioFetcher {
 
     fun fetchAudio(url: String, scratchDir: File): FetchOutcome {
         val videoId = extractVideoId(url)
-            ?: return FetchOutcome(null, 0L, "", "", "Invalid YouTube link")
+            ?: return FetchOutcome(audioFile = null, error = "Invalid YouTube link")
+        val watchUrl = "https://www.youtube.com/watch?v=$videoId"
 
         var lastErr: String? = null
         var bestDesc = ""
         var bestTitle = ""
         var bestDur = 0L
+        var fallbackHls: String? = null
 
+        // Layer 1: NewPipeExtractor v0.27.2 (solves JS signature & `n` challenge via Rhino!)
+        runCatching {
+            ensureNewPipe()
+            val info = StreamInfo.getInfo(ServiceList.YouTube, watchUrl)
+            if (bestDur == 0L) bestDur = info.duration.coerceAtLeast(0L)
+            if (bestTitle.isBlank()) bestTitle = info.name.orEmpty()
+            if (bestDesc.isBlank()) bestDesc = info.description?.content().orEmpty()
+            if (fallbackHls.isNullOrBlank()) {
+                fallbackHls = info.hlsUrl?.takeIf { it.startsWith("http") }
+            }
+
+            // Pick smallest audio stream (prefer M4A, then WebM/Opus) for fastest download
+            val audioStreams = info.audioStreams
+                .filter { !it.content.isNullOrBlank() && it.content.startsWith("http") }
+                .sortedWith(
+                    compareBy<org.schabi.newpipe.extractor.stream.AudioStream> {
+                        if (it.format?.name?.contains("M4A", true) == true) 0 else 1
+                    }.thenBy { it.averageBitrate.takeIf { br -> br > 0 } ?: 128 }
+                )
+
+            for (stream in audioStreams.take(3)) {
+                val ext = if (stream.format?.suffix?.isNotBlank() == true) stream.format!!.suffix else "m4a"
+                val outFile = File(scratchDir, "yt_newpipe.$ext")
+                val ok = downloadChunked(stream.content, WEB_UA, 0L, outFile)
+                if (ok) {
+                    return FetchOutcome(outFile, fallbackHls, bestDur, bestDesc, bestTitle, null)
+                }
+                outFile.delete()
+            }
+
+            // Fallback to smallest progressive MP4 stream from NewPipe
+            val prog = info.videoStreams
+                .filter { !it.content.isNullOrBlank() && it.content.startsWith("http") }
+                .minByOrNull { it.height.takeIf { h -> h > 0 } ?: 720 }
+            if (prog != null) {
+                val outFile = File(scratchDir, "yt_newpipe.mp4")
+                if (downloadChunked(prog.content, WEB_UA, 0L, outFile)) {
+                    return FetchOutcome(outFile, fallbackHls, bestDur, bestDesc, bestTitle, null)
+                }
+                outFile.delete()
+            }
+
+            if (!fallbackHls.isNullOrBlank()) {
+                return FetchOutcome(null, fallbackHls, bestDur, bestDesc, bestTitle, null)
+            }
+        }.onFailure { e ->
+            lastErr = e.message?.take(120) ?: "NewPipe extraction failed"
+        }
+
+        // Layer 2: Direct InnerTube clients (ANDROID_VR -> IOS -> ANDROID -> VISIONOS)
         for (cfg in CLIENTS) {
             try {
                 val payload = JSONObject().apply {
@@ -234,6 +341,9 @@ object YouTubeAudioFetcher {
                 }
 
                 val streaming = root.optJSONObject("streamingData") ?: continue
+                val hls = streaming.optString("hlsManifestUrl").takeIf { it.startsWith("http") }
+                if (fallbackHls.isNullOrBlank() && hls != null) fallbackHls = hls
+
                 val adaptive = streaming.optJSONArray("adaptiveFormats")
                 val progressive = streaming.optJSONArray("formats")
 
@@ -254,12 +364,10 @@ object YouTubeAudioFetcher {
                     }
                 }
 
-                // Prefer compact M4A (itag 139/140) for fastest download & clean FFmpeg decoding
                 val picked = audioCandidates
                     .sortedWith(compareBy<StreamPick> { if (it.ext == "m4a") 0 else 1 }.thenBy { it.bitrate })
                     .firstOrNull()
                     ?: run {
-                        // Fallback to smallest progressive MP4 stream if no adaptive audio URL exists
                         var prog: StreamPick? = null
                         if (progressive != null) {
                             for (i in 0 until progressive.length()) {
@@ -276,25 +384,20 @@ object YouTubeAudioFetcher {
                         prog
                     }
 
-                if (picked == null) {
-                    lastErr = "No direct audio stream available (${cfg.name})"
-                    continue
-                }
-
-                val outFile = File(scratchDir, "yt_native.${picked.ext}")
-                val ok = downloadChunked(picked.url, cfg.userAgent, picked.contentLength, outFile)
-                if (ok) {
-                    return FetchOutcome(outFile, bestDur, bestDesc, bestTitle, null)
-                } else {
+                if (picked != null) {
+                    val outFile = File(scratchDir, "yt_native.${picked.ext}")
+                    if (downloadChunked(picked.url, cfg.userAgent, picked.contentLength, outFile)) {
+                        return FetchOutcome(outFile, fallbackHls, bestDur, bestDesc, bestTitle, null)
+                    }
                     outFile.delete()
-                    lastErr = "Audio stream download rejected (${cfg.name})"
                 }
             } catch (e: Throwable) {
                 lastErr = e.message?.take(120) ?: "InnerTube fetch failed"
             }
         }
 
-        return FetchOutcome(null, bestDur, bestDesc, bestTitle, lastErr)
+        // Layer 3: If direct audio URLs all returned 403, return HLS manifest URL so libffmpeg.so streams it!
+        return FetchOutcome(null, fallbackHls, bestDur, bestDesc, bestTitle, lastErr)
     }
 
     /**
@@ -309,14 +412,24 @@ object YouTubeAudioFetcher {
         return runCatching {
             FileOutputStream(outFile).use { fos ->
                 if (totalLength <= 0L) {
-                    val req = Request.Builder()
-                        .url(url)
-                        .header("User-Agent", userAgent)
-                        .header("Range", "bytes=0-${maxBytes - 1}")
-                        .build()
-                    client.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful && resp.code != 206) return false
-                        resp.body?.byteStream()?.copyTo(fos) ?: return false
+                    var start = 0L
+                    while (start < maxBytes) {
+                        val end = minOf(start + chunkSize - 1, maxBytes - 1)
+                        val req = Request.Builder()
+                            .url(url)
+                            .header("User-Agent", userAgent)
+                            .header("Range", "bytes=$start-$end")
+                            .build()
+                        val res = client.newCall(req).execute().use { resp ->
+                            if (resp.code == 416) return@use 0L // reached EOF
+                            if (!resp.isSuccessful && resp.code != 206) return@use -1L
+                            val bytes = resp.body?.bytes() ?: return@use -1L
+                            fos.write(bytes)
+                            bytes.size.toLong()
+                        }
+                        if (res < 0L) return@runCatching false
+                        if (res == 0L || res < chunkSize) break
+                        start += res
                     }
                 } else {
                     var start = 0L
@@ -333,7 +446,7 @@ object YouTubeAudioFetcher {
                             fos.write(bytes)
                             bytes.size.toLong()
                         }
-                        if (got <= 0L) break
+                        if (got <= 0L) return@runCatching false
                         start += got
                     }
                 }
