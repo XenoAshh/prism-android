@@ -49,7 +49,7 @@ jobs:
 
           ### What's Fixed (Universal Video Downloader untouched!)
           - **Fixed YouTube `HTTP Error 403: Forbidden` in Music ID**:
-            - Added **NewPipeExtractor v0.27.2** (Dec 2026) running natively on-device via Rhino JS — solves YouTube's signature & `n`-parameter challenges with **zero API keys, zero Python, and zero `[Errno 7]` DNS errors**.
+            - Added **NewPipeExtractor v0.27.1** (Nov 2026) running natively on-device via Rhino JS — solves YouTube's signature & `n`-parameter challenges with **zero API keys, zero Python, and zero `[Errno 7]` DNS errors**.
             - Reordered InnerTube fallback clients to try `ANDROID_VR`, `IOS`, and `ANDROID` **before** `VISIONOS` (working around late-2026 `VISIONOS` 403 regression `yt-dlp#18323`).
             - Added **direct HLS manifest (`manifest.googlevideo.com/...m3u8`) streaming into `libffmpeg.so`** when direct adaptive audio URLs return 403.
             - Updated `yt-dlp` fallback client list to `android,tv_samsung,mweb` (only used for Instagram or if both NewPipe & InnerTube fail).
