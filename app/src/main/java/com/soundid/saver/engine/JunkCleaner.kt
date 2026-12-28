@@ -20,7 +20,7 @@ object JunkCleaner {
 
     fun downloadDir(): File {
         val base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        return File(base, "SoundID").apply { if (!exists()) mkdirs() }
+        return File(base, "SoundID").apply { runCatching { if (!exists()) mkdirs() } }
     }
 
     suspend fun scan(context: Context): List<JunkCategory> = withContext(Dispatchers.IO) {
@@ -31,17 +31,20 @@ object JunkCleaner {
 
         // 1. Internal & external app cache
         listOfNotNull(context.cacheDir, context.externalCacheDir).forEach { root ->
-            root.listFiles()?.forEach { child ->
-                val name = child.name.lowercase()
-                val size = dirSize(child)
-                if (size <= 0L) return@forEach
-                when {
-                    name.contains("image_cache") || name.contains("thumb") ->
-                        thumbItems.add(JunkFileEntry(child, child.name, "Cached preview images", size, selected = true))
-                    name.contains("music_scan") || name.endsWith(".tmp") || name.endsWith(".part") || name.endsWith(".wav") ->
-                        tempItems.add(JunkFileEntry(child, child.name, "Temporary audio/scan scratch", size, selected = true))
-                    else ->
-                        cacheItems.add(JunkFileEntry(child, child.name, "App & yt-dlp cache", size, selected = true))
+            runCatching {
+                root.listFiles()?.forEach { child ->
+                    if (child.name == "last_crash.txt") return@forEach
+                    val name = child.name.lowercase()
+                    val size = dirSize(child)
+                    if (size <= 0L) return@forEach
+                    when {
+                        name.contains("image_cache") || name.contains("thumb") ->
+                            thumbItems.add(JunkFileEntry(child, child.name, "Cached preview images", size, selected = true))
+                        name.contains("music_scan") || name.endsWith(".tmp") || name.endsWith(".part") || name.endsWith(".wav") ->
+                            tempItems.add(JunkFileEntry(child, child.name, "Temporary audio/scan scratch", size, selected = true))
+                        else ->
+                            cacheItems.add(JunkFileEntry(child, child.name, "App & yt-dlp cache", size, selected = true))
+                    }
                 }
             }
         }

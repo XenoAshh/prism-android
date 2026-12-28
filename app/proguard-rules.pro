@@ -1,4 +1,11 @@
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
 -keep class com.yausername.** { *; }
+-keep class com.fasterxml.jackson.** { *; }
 -keep class com.soundid.saver.data.** { *; }
+-keep class androidx.datastore.** { *; }
+-keep class coil.** { *; }
+-keep class okhttp3.** { *; }
+-keep class okio.** { *; }
 -dontwarn okhttp3.**
 -dontwarn okio.**
+-dontwarn com.fasterxml.jackson.**

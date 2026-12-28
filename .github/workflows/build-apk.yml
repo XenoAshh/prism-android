@@ -27,39 +27,40 @@ jobs:
 
       - name: Prepare Release Assets (APK + Open Source archive)
         run: |
+          TAG="v1.0.1"
           mkdir -p release-assets
-          cp app/build/outputs/apk/release/*.apk release-assets/SoundID-v1.0.0-arm64.apk
-          git archive --format=zip --prefix=soundid-android-v1.0.0/ -o release-assets/SoundID-v1.0.0-source.zip HEAD
+          cp app/build/outputs/apk/release/*.apk "release-assets/SoundID-${TAG}-arm64.apk"
+          git archive --format=zip --prefix="soundid-android-${TAG}/" -o "release-assets/SoundID-${TAG}-source.zip" HEAD
           ls -lh release-assets/
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SoundID-arm64-release
-          path: release-assets/SoundID-v1.0.0-arm64.apk
+          name: SoundID-v1.0.1-arm64-release
+          path: release-assets/SoundID-v1.0.1-arm64.apk
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v1.0.0"
+          TAG="v1.0.1"
           cat <<'EOF' > /tmp/release-notes.md
-          SoundID v1.0.0 — Lightweight native Android video/audio downloader & YouTube/Instagram Music ID.
+          SoundID v1.0.1 — **Launch Crash Fix & Nothing Phone (3a) Lite Optimization**
 
-          ### Included Assets
-          - **SoundID-v1.0.0-arm64.apk** — Installable Android APK (`arm64-v8a`, Android 8.0+)
-          - **SoundID-v1.0.0-source.zip** — Complete open-source archive (also available as GitHub auto-generated zip/tar.gz)
+          ### What Was Fixed
+          - **Fixed instant crash on open**: Replaced `painterResource(R.mipmap.ic_launcher)` (which throws `IllegalArgumentException` on Android 8+ adaptive-icon XML in Jetpack Compose) with the safe PNG drawable `R.drawable.ic_launcher_fg`.
+          - **Disabled R8 bytecode stripping**: Prevents runtime crashes from stripped `youtubedl-android` / Jackson reflection classes.
+          - **Added Android 15 Edge-to-Edge & Engine-Ready wait**: Smooth full-screen dark bars for Nothing OS 3.5+ and waits cleanly for `yt-dlp` init before fetching formats.
+          - **Built-in Crash Guard**: If anything unexpected crashes in the future, the app captures the trace and shows a copyable report on next open instead of silently closing.
+          - **Nothing Phone (3a) Lite tuning**: Defaulted to **AMOLED pure black** (`#000000`) for 120Hz OLED contrast & battery savings on Dimensity 7300 Pro (`arm64-v8a`).
 
-          ### Highlights
-          - Instant Share-Sheet dark bottom popup over YouTube, Instagram, TikTok, X, Reddit, Facebook, and browsers
-          - MP3 (`128`/`192`/`320` kbps), fast native M4A (zero heat), and MP4 (`144p`–`4K`) via on-device `yt-dlp` + `ffmpeg`
-          - **Cool-Down Thermal Mode**: stream copy + `ffmpeg -threads 2` + sequential queue + auto-clean temp scratch
-          - **Music ID tab** (YouTube & Instagram only): free description tracklist parser + ACRCloud/AudD support
-          - **Real Junk Cleaner**: scans & deletes cache, thumbnails, `.part`/`.tmp` leftovers, and optional large files
+          ### Assets
+          - **SoundID-v1.0.1-arm64.apk** — Installable Android APK (`arm64-v8a`, Android 8.0+)
+          - **SoundID-v1.0.1-source.zip** — Complete open-source archive
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
             gh release edit "$TAG" --notes-file /tmp/release-notes.md
           else
-            gh release create "$TAG" release-assets/* --title "SoundID v1.0.0 (APK + Open Source)" --notes-file /tmp/release-notes.md --latest
+            gh release create "$TAG" release-assets/* --title "SoundID v1.0.1 — Crash Fix & Nothing 3a Lite Edition" --notes-file /tmp/release-notes.md --latest
           fi

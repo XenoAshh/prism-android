@@ -12,6 +12,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.io.File
 
 class SoundIDApp : Application() {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -21,8 +22,9 @@ class SoundIDApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        installCrashGuard()
         createNotificationChannel()
-        // Initialize yt-dlp + FFmpeg off the main thread so app launches instantly at 60fps
+        // Initialize yt-dlp + FFmpeg safely off the main thread for instant 120Hz launch
         appScope.launch {
             runCatching {
                 YoutubeDL.getInstance().init(this@SoundIDApp)
@@ -32,21 +34,40 @@ class SoundIDApp : Application() {
         }
     }
 
+    private fun installCrashGuard() {
+        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                val trace = buildString {
+                    appendLine("SoundID v${BuildConfig.VERSION_NAME} (${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE})")
+                    appendLine("Thread: ${thread.name}")
+                    appendLine()
+                    appendLine(throwable.stackTraceToString().take(4000))
+                }
+                File(cacheDir, CRASH_LOG_FILE).writeText(trace)
+            }
+            defaultHandler?.uncaughtException(thread, throwable)
+        }
+    }
+
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                DOWNLOAD_CHANNEL_ID,
-                "Downloads",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Shows background video and audio download progress"
-                setShowBadge(false)
+            runCatching {
+                val channel = NotificationChannel(
+                    DOWNLOAD_CHANNEL_ID,
+                    "Downloads",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Shows background video and audio download progress"
+                    setShowBadge(false)
+                }
+                getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
             }
-            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
     }
 
     companion object {
         const val DOWNLOAD_CHANNEL_ID = "soundid_downloads"
+        const val CRASH_LOG_FILE = "last_crash.txt"
     }
 }

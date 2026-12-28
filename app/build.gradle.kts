@@ -12,20 +12,20 @@ android {
         applicationId = "com.soundid.saver"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
 
         ndk {
-            // Keep APK lightweight and optimized for modern phones (arm64-v8a).
-            // Add "armeabi-v7a" if you need to support very old 32-bit devices.
+            // Optimized for Nothing Phone (3a) Lite (Dimensity 7300 Pro, arm64-v8a) & modern Android phones
             abiFilters += listOf("arm64-v8a")
         }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // Keep bytecode un-minified to avoid R8 stripping Jackson/youtubedl-android reflection classes
+            isMinifyEnabled = false
+            isShrinkResources = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

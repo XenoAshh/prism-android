@@ -1,23 +1,28 @@
 package com.soundid.saver
 
 import android.Manifest
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -28,6 +33,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,11 +45,18 @@ import com.soundid.saver.engine.MusicRecognizer
 import com.soundid.saver.engine.UrlHelper
 import com.soundid.saver.service.DownloadService
 import com.soundid.saver.ui.*
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        )
         val initialMusicUrl = intent?.getStringExtra(EXTRA_MUSIC_URL).orEmpty()
         setContent {
             MainApp(initialMusicUrl = initialMusicUrl)
@@ -61,13 +74,16 @@ private enum class Tab { DOWNLOAD, MUSIC_ID, SETTINGS }
 @Composable
 private fun MainApp(initialMusicUrl: String) {
     val context = LocalContext.current
+    val app = context.applicationContext as SoundIDApp
     val scope = rememberCoroutineScope()
     val prefs = remember { AppPreferences(context) }
     val settings by prefs.settingsFlow.collectAsState(initial = UserSettings())
     val tasks by DownloadEngine.tasks.collectAsState()
+    val engineReady by app.engineReady.collectAsState()
 
     var tab by remember { mutableStateOf(if (initialMusicUrl.isNotBlank()) Tab.MUSIC_ID else Tab.DOWNLOAD) }
     var showJunkScreen by remember { mutableStateOf(false) }
+    var crashLogText by remember { mutableStateOf<String?>(null) }
 
     // Download state
     var dlUrl by remember { mutableStateOf("") }
@@ -88,14 +104,21 @@ private fun MainApp(initialMusicUrl: String) {
     var junkScanning by remember { mutableStateOf(false) }
     var updatingEngine by remember { mutableStateOf(false) }
 
-    // Notification permission on Android 13+
+    // Notification permission on Android 13+ & optional crash log recovery
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(Unit) {
+        runCatching {
+            val crashFile = File(context.cacheDir, SoundIDApp.CRASH_LOG_FILE)
+            if (crashFile.exists()) {
+                crashLogText = crashFile.readText()
+                crashFile.delete()
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            runCatching { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
         }
         junkScanning = true
-        junkCategories = JunkCleaner.scan(context)
+        junkCategories = runCatching { JunkCleaner.scan(context) }.getOrDefault(emptyList())
         junkScanning = false
     }
 
@@ -117,7 +140,7 @@ private fun MainApp(initialMusicUrl: String) {
         sheetLoading = true
         sheetPreview = MediaPreview(
             url = clean,
-            title = "Fetching formats…",
+            title = if (engineReady) "Fetching formats…" else "Preparing engine…",
             uploader = UrlHelper.platformLabel(clean),
             durationSec = 0,
             thumbnailUrl = "",
@@ -125,6 +148,9 @@ private fun MainApp(initialMusicUrl: String) {
             allOptions = DownloadEngine.allQualityOptions()
         )
         scope.launch {
+            withTimeoutOrNull(12_000L) {
+                app.engineReady.first { it }
+            }
             runCatching { DownloadEngine.fetchPreview(clean) }
                 .onSuccess { sheetPreview = it }
                 .onFailure { sheetError = it.message?.take(120) ?: "Could not fetch video info — you can still try downloading." }
@@ -142,6 +168,10 @@ private fun MainApp(initialMusicUrl: String) {
         musicError = null
         musicTracks = emptyList()
         scope.launch {
+            musicStatus = if (engineReady) "Fetching audio…" else "Initializing engine…"
+            withTimeoutOrNull(12_000L) {
+                app.engineReady.first { it }
+            }
             MusicRecognizer.scan(context, clean, settings) { msg, pct ->
                 musicStatus = msg
                 musicProgress = pct
@@ -199,7 +229,7 @@ private fun MainApp(initialMusicUrl: String) {
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
                 NavigationBar(
-                    containerColor = Color(0xFF141414),
+                    containerColor = if (settings.amoledBlack) Color.Black else Color(0xFF141414),
                     tonalElevation = 0.dp
                 ) {
                     NavigationBarItem(
@@ -246,7 +276,7 @@ private fun MainApp(initialMusicUrl: String) {
                             item {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Image(
-                                        painter = painterResource(R.mipmap.ic_launcher),
+                                        painter = painterResource(R.drawable.ic_launcher_fg),
                                         contentDescription = "SoundID",
                                         modifier = Modifier
                                             .size(38.dp)
@@ -427,6 +457,44 @@ private fun MainApp(initialMusicUrl: String) {
                     onDismiss = { sheetPreview = null }
                 )
             }
+        }
+        // Copyable crash report dialog (only shown if a previous run crashed)
+        crashLogText?.let { trace ->
+            AlertDialog(
+                onDismissRequest = { crashLogText = null },
+                containerColor = AppColors.SurfaceCard,
+                title = { Text("Last crash report", color = AppColors.TextPrimary) },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 280.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = trace,
+                            color = AppColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("SoundID crash", trace))
+                            Toast.makeText(context, "Crash report copied", Toast.LENGTH_SHORT).show()
+                            crashLogText = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AppColors.Yellow, contentColor = Color.Black)
+                    ) {
+                        Text("Copy", fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { crashLogText = null }) { Text("Close", color = AppColors.TextSecondary) }
+                }
+            )
         }
     }
 }

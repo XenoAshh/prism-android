@@ -17,7 +17,7 @@ data class UserSettings(
     val embedSubtitles: Boolean = false,
     val downloadPlaylist: Boolean = false,
     val incognitoMode: Boolean = false,       // Skip saving history
-    val amoledBlack: Boolean = false,
+    val amoledBlack: Boolean = true,          // Pure OLED black for Nothing Phone (3a) Lite battery & contrast
     val autoDeleteTemp: Boolean = true,
     val defaultAudioQuality: String = "fast", // fast | 128 | 192 | 320
     val defaultVideoHeight: Int = 720,
@@ -53,7 +53,7 @@ class AppPreferences(private val context: Context) {
             embedSubtitles = p[Keys.EMBED_SUBTITLES] ?: false,
             downloadPlaylist = p[Keys.DOWNLOAD_PLAYLIST] ?: false,
             incognitoMode = p[Keys.INCOGNITO_MODE] ?: false,
-            amoledBlack = p[Keys.AMOLED_BLACK] ?: false,
+            amoledBlack = p[Keys.AMOLED_BLACK] ?: true,
             autoDeleteTemp = p[Keys.AUTO_DELETE_TEMP] ?: true,
             defaultAudioQuality = p[Keys.DEFAULT_AUDIO] ?: "fast",
             defaultVideoHeight = p[Keys.DEFAULT_VIDEO_H] ?: 720,
@@ -73,7 +73,7 @@ class AppPreferences(private val context: Context) {
                 embedSubtitles = p[Keys.EMBED_SUBTITLES] ?: false,
                 downloadPlaylist = p[Keys.DOWNLOAD_PLAYLIST] ?: false,
                 incognitoMode = p[Keys.INCOGNITO_MODE] ?: false,
-                amoledBlack = p[Keys.AMOLED_BLACK] ?: false,
+                amoledBlack = p[Keys.AMOLED_BLACK] ?: true,
                 autoDeleteTemp = p[Keys.AUTO_DELETE_TEMP] ?: true,
                 defaultAudioQuality = p[Keys.DEFAULT_AUDIO] ?: "fast",
                 defaultVideoHeight = p[Keys.DEFAULT_VIDEO_H] ?: 720,
