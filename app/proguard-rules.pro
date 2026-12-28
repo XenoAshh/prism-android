@@ -1,0 +1,4 @@
+-keep class com.yausername.** { *; }
+-keep class com.soundid.saver.data.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
