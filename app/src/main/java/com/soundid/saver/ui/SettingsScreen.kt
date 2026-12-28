@@ -1,6 +1,8 @@
 package com.soundid.saver.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -13,21 +15,25 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.soundid.saver.data.AppThemeMode
 import com.soundid.saver.data.UserSettings
 import com.soundid.saver.data.formatBytes
 import com.soundid.saver.engine.MusicAppLauncher
 
 /**
- * Clean Aquatic Glass Bento Settings Screen:
- * - Download & Thermal Shield
- * - Music Apps (auto-discovers Spotify, Echo Music, Spotishit, YT Music, etc.) & API keys
- * - Storage Vault quick bento card
+ * Clean, minimal Settings Screen:
+ * - Appearance theme picker: Blue (Aquatic), Yellow (Solar), Black (OLED Bento)
+ * - Storage Vault cleaner (moved here from Download home screen)
+ * - Preferred music app (Spotify, Echo Music, Spotishit, YT Music, etc.)
+ * - Essential everyday toggles only (no nerdy clutter)
  */
 @Composable
 fun SettingsScreen(
@@ -40,14 +46,14 @@ fun SettingsScreen(
     onOpenJunkCleaner: () -> Unit
 ) {
     val context = LocalContext.current
-    var showApiDialog by remember { mutableStateOf(false) }
+    val p = LocalAppPalette.current
     var showMusicAppDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 14.dp, bottom = 112.dp),
+        contentPadding = PaddingValues(top = 14.dp, bottom = 116.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -60,7 +66,49 @@ fun SettingsScreen(
             )
         }
 
-        // Storage Vault Bento Highlight Card
+        // Appearance Theme Picker: Blue / Yellow / Black
+        item {
+            GlassBentoCard(modifier = Modifier.fillMaxWidth()) {
+                GroupLabel("Appearance")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ThemeSwatchCard(
+                        mode = AppThemeMode.BLUE,
+                        selected = settings.themeMode == AppThemeMode.BLUE,
+                        bg = Color(0xFF061622),
+                        glow = Color(0xFF38E8FF),
+                        glow2 = Color(0xFF14B8A6),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        onUpdateSettings { it.copy(themeMode = AppThemeMode.BLUE) }
+                    }
+                    ThemeSwatchCard(
+                        mode = AppThemeMode.YELLOW,
+                        selected = settings.themeMode == AppThemeMode.YELLOW,
+                        bg = Color(0xFF171206),
+                        glow = Color(0xFFFFD12B),
+                        glow2 = Color(0xFFF59E0B),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        onUpdateSettings { it.copy(themeMode = AppThemeMode.YELLOW) }
+                    }
+                    ThemeSwatchCard(
+                        mode = AppThemeMode.BLACK,
+                        selected = settings.themeMode == AppThemeMode.BLACK,
+                        bg = Color(0xFF000000),
+                        glow = Color(0xFF27272A),
+                        glow2 = Color(0xFF09090B),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        onUpdateSettings { it.copy(themeMode = AppThemeMode.BLACK) }
+                    }
+                }
+            }
+        }
+
+        // Storage Vault (junk file removal lives here only)
         item {
             GlassBentoCard(
                 modifier = Modifier.fillMaxWidth(),
@@ -71,16 +119,16 @@ fun SettingsScreen(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0x2638E8FF)),
+                            .background(p.accent.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Outlined.CleaningServices, null, tint = AppColors.Aqua, modifier = Modifier.size(22.dp))
+                        Icon(Icons.Outlined.CleaningServices, null, tint = p.accent, modifier = Modifier.size(22.dp))
                     }
                     Spacer(Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Storage Vault", color = AppColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            if (largeBytes > 0) "Includes ${formatBytes(largeBytes)} in large clips" else "Clean cache, thumbnails & temp audio",
+                            if (largeBytes > 0) "Includes ${formatBytes(largeBytes)} in large files" else "Clean cache & leftover files",
                             color = AppColors.TextSecondary,
                             fontSize = 12.sp
                         )
@@ -88,53 +136,31 @@ fun SettingsScreen(
                     Row(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(AppColors.Aqua)
+                            .background(p.accent)
                             .padding(horizontal = 11.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(formatBytes(junkBytes), color = Color(0xFF03141C), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(formatBytes(junkBytes), color = p.onAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
         }
 
-        // Music & Streaming Apps Bento Group
+        // Everyday options only
         item {
             GlassBentoCard(modifier = Modifier.fillMaxWidth()) {
-                GroupLabel("Music apps & recognition")
+                GroupLabel("General")
                 SettingNavRow(
                     icon = Icons.Outlined.LibraryMusic,
-                    title = "Preferred music app",
+                    title = "Music app",
                     trailingText = settings.preferredMusicAppLabel,
                     onClick = { showMusicAppDialog = true }
                 )
                 HorizontalDivider(color = AppColors.Divider)
-                val configured = settings.auddApiKey.isNotBlank() ||
-                    (settings.acrHost.isNotBlank() && settings.acrAccessKey.isNotBlank())
-                SettingNavRow(
-                    icon = Icons.Outlined.Key,
-                    title = "Music ID API keys",
-                    trailingText = if (configured) "Active" else "Free mode",
-                    onClick = { showApiDialog = true }
-                )
-                HorizontalDivider(color = AppColors.Divider)
-                SettingNavRow(
-                    icon = Icons.Outlined.SystemUpdate,
-                    title = if (updatingEngine) "Updating yt-dlp…" else "Update yt-dlp engine",
-                    trailingText = "1000+ sites",
-                    onClick = { if (!updatingEngine) onUpdateEngine() }
-                )
-            }
-        }
-
-        // Performance & Downloads Bento Group
-        item {
-            GlassBentoCard(modifier = Modifier.fillMaxWidth()) {
-                GroupLabel("Download & thermal")
                 SettingToggleRow(
                     icon = Icons.Outlined.AcUnit,
-                    title = "Cool-Down thermal mode",
-                    subtitle = "Caps FFmpeg to 2 threads & stream-copies MP4/M4A",
+                    title = "Cool-down mode",
+                    subtitle = "Prevents phone heating",
                     checked = settings.thermalCooldown,
                     onToggle = { onUpdateSettings { s -> s.copy(thermalCooldown = !s.thermalCooldown) } }
                 )
@@ -142,78 +168,34 @@ fun SettingsScreen(
                 SettingToggleRow(
                     icon = Icons.Outlined.Album,
                     title = "Embed cover & tags",
-                    subtitle = "Write title, artist & thumbnail into MP3/M4A",
+                    subtitle = "Save song art & title into MP3",
                     checked = settings.embedMetadata,
                     onToggle = { onUpdateSettings { s -> s.copy(embedMetadata = !s.embedMetadata) } }
                 )
                 HorizontalDivider(color = AppColors.Divider)
-                SettingToggleRow(
-                    icon = Icons.Outlined.Subtitles,
-                    title = "Embed subtitles",
-                    subtitle = "Include English captions inside MP4",
-                    checked = settings.embedSubtitles,
-                    onToggle = { onUpdateSettings { s -> s.copy(embedSubtitles = !s.embedSubtitles) } }
-                )
-                HorizontalDivider(color = AppColors.Divider)
-                SettingToggleRow(
-                    icon = Icons.Outlined.PlaylistPlay,
-                    title = "Download playlists",
-                    subtitle = "Save full playlists automatically",
-                    checked = settings.downloadPlaylist,
-                    onToggle = { onUpdateSettings { s -> s.copy(downloadPlaylist = !s.downloadPlaylist) } }
-                )
-                HorizontalDivider(color = AppColors.Divider)
-                SettingToggleRow(
-                    icon = Icons.Outlined.VisibilityOff,
-                    title = "Incognito mode",
-                    subtitle = "Don't save download history",
-                    checked = settings.incognitoMode,
-                    onToggle = { onUpdateSettings { s -> s.copy(incognitoMode = !s.incognitoMode) } }
+                SettingNavRow(
+                    icon = Icons.Outlined.SystemUpdate,
+                    title = if (updatingEngine) "Updating…" else "Update downloader",
+                    trailingText = if (updatingEngine) "Wait" else "Check",
+                    onClick = { if (!updatingEngine) onUpdateEngine() }
                 )
             }
         }
-
-        // Display Bento Group
-        item {
-            GlassBentoCard(modifier = Modifier.fillMaxWidth()) {
-                GroupLabel("Display")
-                SettingToggleRow(
-                    icon = Icons.Outlined.Contrast,
-                    title = "Deep Abyss OLED",
-                    subtitle = "Darker black backing for Nothing 3a Lite AMOLED",
-                    checked = settings.deepAbyssOled,
-                    onToggle = { onUpdateSettings { s -> s.copy(deepAbyssOled = !s.deepAbyssOled) } }
-                )
-            }
-        }
-    }
-
-    if (showApiDialog) {
-        ApiKeysDialog(
-            settings = settings,
-            onDismiss = { showApiDialog = false },
-            onSave = { audd, host, key, secret ->
-                onUpdateSettings {
-                    it.copy(auddApiKey = audd, acrHost = host, acrAccessKey = key, acrAccessSecret = secret)
-                }
-                showApiDialog = false
-            }
-        )
     }
 
     if (showMusicAppDialog) {
         val apps = remember { MusicAppLauncher.discoverMusicApps(context) }
         AlertDialog(
             onDismissRequest = { showMusicAppDialog = false },
-            containerColor = Color(0xFF0A1D2B),
-            title = { Text("Preferred music app", color = AppColors.TextPrimary, fontWeight = FontWeight.Bold) },
+            containerColor = p.dialogBg,
+            title = { Text("Music app", color = AppColors.TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (settings.preferredMusicAppPkg.isBlank()) Color(0x2838E8FF) else Color(0x14FFFFFF))
+                            .background(if (settings.preferredMusicAppPkg.isBlank()) p.navActivePill else Color(0x14FFFFFF))
                             .clickable {
                                 onUpdateSettings { it.copy(preferredMusicAppPkg = "", preferredMusicAppLabel = "Ask every time") }
                                 showMusicAppDialog = false
@@ -221,7 +203,7 @@ fun SettingsScreen(
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Outlined.Tune, null, tint = AppColors.Aqua, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.Tune, null, tint = p.accent, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(10.dp))
                         Text("Ask every time", color = AppColors.TextPrimary, fontSize = 14.sp)
                     }
@@ -231,7 +213,7 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (active) Color(0x2838E8FF) else Color(0x14FFFFFF))
+                                .background(if (active) p.navActivePill else Color(0x14FFFFFF))
                                 .clickable {
                                     onUpdateSettings { it.copy(preferredMusicAppPkg = app.packageName, preferredMusicAppLabel = app.label) }
                                     showMusicAppDialog = false
@@ -239,17 +221,103 @@ fun SettingsScreen(
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Outlined.LibraryMusic, null, tint = AppColors.Aqua, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Outlined.LibraryMusic, null, tint = p.accent, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(10.dp))
                             Text(app.label, color = AppColors.TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                            if (active) Icon(Icons.Outlined.Check, null, tint = AppColors.Aqua, modifier = Modifier.size(16.dp))
+                            if (active) Icon(Icons.Outlined.Check, null, tint = p.accent, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showMusicAppDialog = false }) { Text("Done", color = AppColors.Aqua) }
+                TextButton(onClick = { showMusicAppDialog = false }) { Text("Done", color = p.accent) }
             }
+        )
+    }
+}
+
+@Composable
+private fun ThemeSwatchCard(
+    mode: AppThemeMode,
+    selected: Boolean,
+    bg: Color,
+    glow: Color,
+    glow2: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val p = LocalAppPalette.current
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(if (selected) p.navActivePill else Color(0x12FFFFFF))
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) p.accent else Color(0x26FFFFFF),
+                shape = shape
+            )
+            .clickable(onClick = onClick)
+            .padding(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .border(0.8.dp, Color(0x33FFFFFF), RoundedCornerShape(11.dp))
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawRect(color = bg)
+                if (mode != AppThemeMode.BLACK) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(glow.copy(alpha = 0.72f), Color.Transparent),
+                            center = Offset(size.width * 0.25f, size.height * 0.3f),
+                            radius = size.width * 0.75f
+                        ),
+                        radius = size.width * 0.75f,
+                        center = Offset(size.width * 0.25f, size.height * 0.3f)
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(glow2.copy(alpha = 0.55f), Color.Transparent),
+                            center = Offset(size.width * 0.85f, size.height * 0.85f),
+                            radius = size.width * 0.65f
+                        ),
+                        radius = size.width * 0.65f,
+                        center = Offset(size.width * 0.85f, size.height * 0.85f)
+                    )
+                } else {
+                    drawRoundRect(
+                        color = Color(0xFF1A1A1E),
+                        topLeft = Offset(size.width * 0.14f, size.height * 0.22f),
+                        size = androidx.compose.ui.geometry.Size(size.width * 0.72f, size.height * 0.56f),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(10f, 10f)
+                    )
+                }
+            }
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp)
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(p.accent),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Outlined.Check, null, tint = p.onAccent, modifier = Modifier.size(11.dp))
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = mode.label,
+            color = if (selected) AppColors.TextPrimary else AppColors.TextSecondary,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
         )
     }
 }
@@ -297,6 +365,7 @@ private fun SettingToggleRow(
     checked: Boolean,
     onToggle: () -> Unit
 ) {
+    val p = LocalAppPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -315,52 +384,10 @@ private fun SettingToggleRow(
             checked = checked,
             onCheckedChange = { onToggle() },
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color(0xFF03141C),
-                checkedTrackColor = AppColors.Aqua,
+                checkedThumbColor = p.onAccent,
+                checkedTrackColor = p.accent,
                 uncheckedTrackColor = Color(0x22FFFFFF)
             )
         )
     }
-}
-
-@Composable
-private fun ApiKeysDialog(
-    settings: UserSettings,
-    onDismiss: () -> Unit,
-    onSave: (String, String, String, String) -> Unit
-) {
-    var audd by remember { mutableStateOf(settings.auddApiKey) }
-    var host by remember { mutableStateOf(settings.acrHost) }
-    var key by remember { mutableStateOf(settings.acrAccessKey) }
-    var secret by remember { mutableStateOf(settings.acrAccessSecret) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xFF0A1D2B),
-        title = { Text("Music ID APIs", color = AppColors.TextPrimary, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "Free AudD demo sampling runs automatically with no key. Add your own ACRCloud or AudD key for full-video background song accuracy.",
-                    fontSize = 12.sp,
-                    color = AppColors.TextSecondary
-                )
-                OutlinedTextField(value = audd, onValueChange = { audd = it }, label = { Text("AudD API Token") }, singleLine = true)
-                OutlinedTextField(value = host, onValueChange = { host = it }, label = { Text("ACRCloud Host") }, singleLine = true)
-                OutlinedTextField(value = key, onValueChange = { key = it }, label = { Text("ACRCloud Access Key") }, singleLine = true)
-                OutlinedTextField(value = secret, onValueChange = { secret = it }, label = { Text("ACRCloud Secret") }, singleLine = true)
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSave(audd, host, key, secret) },
-                colors = ButtonDefaults.buttonColors(containerColor = AppColors.Aqua, contentColor = Color(0xFF03141C))
-            ) {
-                Text("Save", fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = AppColors.TextSecondary) }
-        }
-    )
 }

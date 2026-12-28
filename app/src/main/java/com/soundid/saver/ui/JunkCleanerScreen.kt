@@ -42,13 +42,13 @@ import com.soundid.saver.data.formatBytes
 fun JunkCleanerScreen(
     categories: List<JunkCategory>,
     scanning: Boolean,
-    deepAbyssOled: Boolean,
     onToggleExpand: (String) -> Unit,
     onToggleCategory: (String) -> Unit,
     onToggleFile: (String, String) -> Unit,
     onCleanSelected: () -> Unit,
     onBack: () -> Unit
 ) {
+    val p = LocalAppPalette.current
     val totalBytes = categories.sumOf { it.totalBytes }
     val selectedBytes = categories.sumOf { it.selectedBytes }
     val ratio = if (totalBytes > 0L) (selectedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
@@ -58,7 +58,7 @@ fun JunkCleanerScreen(
     }
     val activeCategory = categories.firstOrNull { it.id == activeCatId }
 
-    AquaticBackground(deepAbyssOled = deepAbyssOled) {
+    AquaticBackground {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -123,7 +123,7 @@ fun JunkCleanerScreen(
                                     if (ratio > 0f) {
                                         drawArc(
                                             brush = Brush.sweepGradient(
-                                                listOf(AppColors.Aqua, AppColors.Teal, AppColors.AquaDeep, AppColors.Aqua)
+                                                listOf(p.accent, p.accentEnd, p.accent)
                                             ),
                                             startAngle = -90f,
                                             sweepAngle = 360f * ratio,
@@ -195,7 +195,7 @@ fun JunkCleanerScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .then(
-                                        if (isActive) Modifier.border(1.dp, Color(0x8838E8FF), RoundedCornerShape(20.dp))
+                                        if (isActive) Modifier.border(1.dp, p.navActiveBorder, RoundedCornerShape(20.dp))
                                         else Modifier
                                     ),
                                 cornerRadius = 20.dp,
@@ -291,13 +291,13 @@ fun JunkCleanerScreen(
                     Icon(
                         Icons.Outlined.CleaningServices,
                         null,
-                        tint = if (selectedBytes > 0L) Color(0xFF03141C) else AppColors.TextMuted,
+                        tint = if (selectedBytes > 0L) p.onAccent else AppColors.TextMuted,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = if (selectedBytes > 0L) "Purge Selected · ${formatBytes(selectedBytes)}" else "Storage is Clean",
-                        color = if (selectedBytes > 0L) Color(0xFF03141C) else AppColors.TextMuted,
+                        color = if (selectedBytes > 0L) p.onAccent else AppColors.TextMuted,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -309,17 +309,18 @@ fun JunkCleanerScreen(
 
 @Composable
 private fun AquaCheckCircle(checked: Boolean, onClick: () -> Unit) {
+    val p = LocalAppPalette.current
     Box(
         modifier = Modifier
             .size(22.dp)
             .clip(CircleShape)
-            .background(if (checked) AppColors.Aqua else Color.Transparent)
-            .border(1.5.dp, if (checked) AppColors.Aqua else Color(0x55FFFFFF), CircleShape)
+            .background(if (checked) p.accent else Color.Transparent)
+            .border(1.5.dp, if (checked) p.accent else Color(0x55FFFFFF), CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         if (checked) {
-            Icon(Icons.Outlined.Check, null, tint = Color(0xFF03141C), modifier = Modifier.size(14.dp))
+            Icon(Icons.Outlined.Check, null, tint = p.onAccent, modifier = Modifier.size(14.dp))
         }
     }
 }

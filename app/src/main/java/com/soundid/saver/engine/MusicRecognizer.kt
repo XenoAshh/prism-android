@@ -1,6 +1,7 @@
 package com.soundid.saver.engine
 
 import android.content.Context
+import android.util.Base64
 import com.soundid.saver.data.DetectedTrack
 import com.soundid.saver.data.UserSettings
 import com.yausername.youtubedl_android.YoutubeDL
@@ -8,44 +9,45 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
-import java.util.Base64
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.TimeZone
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
 
 /**
- * Upgraded Music Recognition Engine (strictly YouTube & Instagram only):
- * 1. Fingerprints REAL audio extracted locally via yt-dlp + bundled libffmpeg.so (-threads 2).
- *    Priority: ACRCloud -> AudD (user key) -> AudD free "test" mode (up to 4 spaced samples).
- * 2. Strict music-only metadata parser: rejects gameplay/video chapters like "Haven A site retake".
- * 3. Fetches real HD 600x600 album cover art via the free iTunes Search API when missing.
- * 4. Keeps DISTINCT links:
- *    - youtubeSongUrl -> searches the ORIGINAL song on YouTube
- *    - videoTimestampUrl -> jumps to the exact second in the source video
- *    - spotifyUrl -> searches Spotify / Spotify-alternative apps (Echo Music, Spotishit, etc.)
+ * Online Zero-Key Music Recognition Engine (strictly YouTube & Instagram only).
+ *
+ * Uses pure-Kotlin Shazam-compatible constellation audio fingerprinting (ShazamSignature.kt,
+ * ported from SongRec GPL-3.0 via TubeFy) so users get REAL song title, artist, album,
+ * HD album cover, and exact timeline timestamps with ZERO API keys required!
+ *
+ * Extra accuracy boost for background music under commentary/gameplay:
+ * - If a normal 11s chunk returns no match, automatically retries with stereo center-channel
+ *   vocal attenuation (stereotools=mlev=0.28:slev=1.35) to pull background music forward.
+ * - Falls back to strict music-only description credits + free iTunes HD artwork lookup.
  */
 object MusicRecognizer {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(18, TimeUnit.SECONDS)
+        .readTimeout(22, TimeUnit.SECONDS)
         .build()
 
     private val PALETTE = longArrayOf(
-        0xFF22D3EE, // Aquatic cyan
-        0xFF38BDF8, // Sky aqua
-        0xFF2DD4BF, // Deep sea teal
-        0xFF60A5FA, // Ocean blue
-        0xFF818CF8, // Twilight indigo
-        0xFF34D399  // Bioluminescent mint
+        0xFF22D3EE,
+        0xFF38BDF8,
+        0xFF2DD4BF,
+        0xFF60A5FA,
+        0xFFFFD12B,
+        0xFF34D399
     )
 
     private val MUSIC_SECTION_HEADER = Regex(
@@ -72,11 +74,11 @@ object MusicRecognizer {
 
         val scratchDir = File(context.cacheDir, "music_scan_${System.currentTimeMillis()}").apply { mkdirs() }
         try {
-            onStatus("Reading video metadata…", 0.10f)
+            onStatus("Reading video info…", 0.08f)
             val info = YoutubeDL.getInstance().getInfo(url)
             val duration = info.duration.toLong().coerceAtLeast(0L)
 
-            // Fetch raw JSON for track/artist/album tags (not mapped on VideoInfo)
+            // Parse strict music-only metadata (raw JSON for track/artist/album)
             val metaTracks = mutableListOf<DetectedTrack>()
             runCatching {
                 val jsonReq = YoutubeDLRequest(url).apply {
@@ -100,7 +102,7 @@ object MusicRecognizer {
                                 startSec = 0L,
                                 endSec = duration.coerceAtLeast(30L),
                                 confidence = 94,
-                                source = "Video Audio Tag",
+                                source = "Audio Tag",
                                 sourceUrl = url,
                                 colorIdx = 0
                             )
@@ -110,85 +112,82 @@ object MusicRecognizer {
             }
             metaTracks.addAll(parseStrictMusicDescription(info.description.orEmpty(), duration, url))
 
-            val hasAcr = settings.acrHost.isNotBlank() && settings.acrAccessKey.isNotBlank() && settings.acrAccessSecret.isNotBlank()
-            val hasAudD = settings.auddApiKey.isNotBlank()
-
-            onStatus("Extracting audio stream…", 0.24f)
+            onStatus("Downloading audio track…", 0.18f)
             val audioFile = File(scratchDir, "source.m4a")
             val dlReq = YoutubeDLRequest(url).apply {
                 addOption("--no-playlist")
-                addOption("-f", "bestaudio[ext=m4a]/bestaudio")
+                addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
                 addOption("-o", audioFile.absolutePath)
             }
             runCatching { YoutubeDL.getInstance().execute(dlReq) }
-            val downloaded = scratchDir.listFiles()?.firstOrNull { it.isFile && it.length() > 1000 }
-
-            val rawHits = mutableListOf<DetectedTrack>()
-            if (downloaded != null) {
-                val scanDur = if (duration > 0) minOf(duration, 600L) else 60L
-                val chunkSec = 15L
-                // If user has their own API key, scan thoroughly; otherwise sample 4 key windows with AudD free "test" mode
-                val sampleStarts = if (hasAcr || hasAudD) {
-                    val list = mutableListOf<Long>()
-                    var t = 0L
-                    while (t < scanDur && list.size < 16) {
-                        list.add(t)
-                        t += 12L
-                    }
-                    list
+            val downloaded = scratchDir.listFiles()?.firstOrNull { it.isFile && it.length() > 1500 }
+                ?: if (metaTracks.isNotEmpty()) {
+                    return@withContext Result.success(enrichArtwork(metaTracks))
                 } else {
-                    if (scanDur <= 35L) listOf(0L)
-                    else listOf(
-                        (scanDur * 0.10).toLong(),
-                        (scanDur * 0.35).toLong(),
-                        (scanDur * 0.62).toLong(),
-                        (scanDur * 0.85).toLong()
-                    ).distinct()
+                    return@withContext Result.failure(
+                        IllegalStateException("Could not download audio from this video. Please try another public YouTube or Instagram link.")
+                    )
                 }
 
-                sampleStarts.forEachIndexed { idx, t ->
-                    val end = minOf(scanDur, t + chunkSec)
-                    val pct = 0.36f + 0.46f * ((idx + 1).toFloat() / sampleStarts.size.coerceAtLeast(1))
-                    onStatus("Listening ${formatSec(t)}–${formatSec(end)}…", pct)
-
-                    val chunkFile = File(scratchDir, "chunk_$idx.mp3")
-                    val ffmpegBin = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
-                    if (ffmpegBin.exists()) {
-                        val cmd = listOf(
-                            ffmpegBin.absolutePath,
-                            "-y", "-threads", "2",
-                            "-ss", "$t", "-t", "${(end - t).coerceAtLeast(5)}",
-                            "-i", downloaded.absolutePath,
-                            "-ac", "1", "-ar", "44100", "-b:a", "64k",
-                            chunkFile.absolutePath
-                        )
-                        runCatching {
-                            val pb = ProcessBuilder(cmd).redirectErrorStream(true)
-                            pb.environment()["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
-                            pb.start().waitFor()
-                        }
-                    } else {
-                        downloaded.copyTo(chunkFile, overwrite = true)
-                    }
-
-                    if (chunkFile.exists() && chunkFile.length() > 500) {
-                        var hit: DetectedTrack? = null
-                        if (hasAcr) {
-                            hit = recognizeAcrCloud(chunkFile, settings, t, end, url)
-                        }
-                        if (hit == null && hasAudD) {
-                            hit = recognizeAudD(chunkFile, settings.auddApiKey, t, end, url, "AudD")
-                        }
-                        if (hit == null && !hasAcr && !hasAudD) {
-                            hit = recognizeAudD(chunkFile, "test", t, end, url, "Audio Match")
-                        }
-                        if (hit != null) rawHits.add(hit)
-                        chunkFile.delete()
-                    }
+            val ffmpegBin = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+            if (!ffmpegBin.exists()) {
+                return@withContext if (metaTracks.isNotEmpty()) {
+                    Result.success(enrichArtwork(metaTracks))
+                } else {
+                    Result.failure(IllegalStateException("Audio decoder not ready yet. Please reopen the app and try again."))
                 }
             }
 
-            onStatus("Fetching album covers…", 0.90f)
+            // Scan across the video with 11-second windows (ideal length for Shazam constellation signature)
+            val scanDur = if (duration > 0) minOf(duration, 720L) else 90L
+            val windowSec = 11L
+            val stepSec = when {
+                scanDur <= 60L -> 12L
+                scanDur <= 180L -> 18L
+                scanDur <= 360L -> 24L
+                else -> 32L
+            }
+            val starts = mutableListOf<Long>()
+            var pos = 0L
+            while (pos < scanDur && starts.size < 20) {
+                starts.add(pos)
+                pos += stepSec
+            }
+            if (starts.isEmpty()) starts.add(0L)
+
+            val rawHits = mutableListOf<DetectedTrack>()
+            val env = context.applicationInfo.nativeLibraryDir
+
+            starts.forEachIndexed { idx, startSec ->
+                val endSec = minOf(scanDur, startSec + windowSec)
+                val pct = 0.24f + 0.62f * ((idx + 1).toFloat() / starts.size)
+                onStatus("Identifying ${formatSec(startSec)}–${formatSec(endSec)} (${rawHits.size} found)…", pct)
+
+                val pcmFile = File(scratchDir, "chunk_$idx.pcm")
+                // Pass 1: clean mono 16 kHz PCM
+                val ok1 = runFfmpegPcm(ffmpegBin, env, downloaded, pcmFile, startSec, (endSec - startSec).coerceAtLeast(5), boostBgm = false)
+                var hit: DetectedTrack? = if (ok1) shazamRecognizePcm(pcmFile, startSec, endSec, url, idx) else null
+                pcmFile.delete()
+
+                // Pass 2: if no hit on pass 1, attenuate center-panned speech to isolate background music!
+                if (hit == null && (endSec - startSec) >= 6) {
+                    val pcmBgm = File(scratchDir, "chunk_bgm_$idx.pcm")
+                    val ok2 = runFfmpegPcm(ffmpegBin, env, downloaded, pcmBgm, startSec, (endSec - startSec).coerceAtLeast(5), boostBgm = true)
+                    if (ok2) hit = shazamRecognizePcm(pcmBgm, startSec, endSec, url, idx)
+                    pcmBgm.delete()
+                }
+
+                if (hit != null) {
+                    rawHits.add(hit)
+                }
+
+                // Gentle spacing so Shazam stays happy and phone stays cool
+                if (idx < starts.lastIndex) {
+                    Thread.sleep(280L)
+                }
+            }
+
+            onStatus("Loading album covers…", 0.92f)
             val merged = mergeHits(rawHits)
             val chosen = when {
                 merged.isNotEmpty() -> merged
@@ -196,31 +195,13 @@ object MusicRecognizer {
                 else -> emptyList()
             }
 
-            // Enrich every track missing artwork using free iTunes Search API (zero API key needed!)
-            val enriched = chosen.map { trk ->
-                if (trk.coverUrl.isBlank() && !trk.isUnknown) {
-                    val art = fetchItunesArtwork(trk.title, trk.artist)
-                    if (art != null) {
-                        trk.copy(
-                            coverUrl = art.first,
-                            album = trk.album.ifBlank { art.second },
-                            appleUrl = art.third.ifBlank { trk.appleUrl }
-                        )
-                    } else trk
-                } else trk
-            }
-
-            if (enriched.isEmpty()) {
+            if (chosen.isEmpty()) {
                 return@withContext Result.failure(
-                    IllegalStateException(
-                        if (!hasAcr && !hasAudD)
-                            "No song matched via free scan. Add a free ACRCloud or AudD API key in Settings → Music ID APIs for deeper background music detection."
-                        else
-                            "No commercial song matched in this video's audio."
-                    )
+                    IllegalStateException("No background songs detected in this video — it may only contain voiceover or original game audio.")
                 )
             }
 
+            val enriched = enrichArtwork(chosen)
             onStatus("Found ${enriched.size} song(s)", 1f)
             Result.success(enriched)
         } catch (e: Throwable) {
@@ -230,10 +211,145 @@ object MusicRecognizer {
         }
     }
 
-    /**
-     * Strict music-only description parser.
-     * Rejects video/gameplay chapters (like "Haven A site retake") and only keeps genuine music credits.
-     */
+    private fun runFfmpegPcm(
+        ffmpegBin: File,
+        libDir: String,
+        input: File,
+        outputPcm: File,
+        startSec: Long,
+        durSec: Long,
+        boostBgm: Boolean
+    ): Boolean {
+        val cmd = mutableListOf(
+            ffmpegBin.absolutePath,
+            "-y", "-threads", "2",
+            "-ss", "$startSec",
+            "-t", "$durSec",
+            "-i", input.absolutePath,
+            "-vn"
+        )
+        if (boostBgm) {
+            // Stereo mid/side reduction lowers voiceover & lifts background music stems
+            cmd += listOf("-af", "stereotools=mlev=0.28:slev=1.35,highpass=f=85,lowpass=f=11000")
+        } else {
+            cmd += listOf("-af", "highpass=f=60,lowpass=f=12000")
+        }
+        cmd += listOf("-ac", "1", "-ar", "${ShazamSignature.SAMPLE_RATE}", "-f", "s16le", "-acodec", "pcm_s16le", outputPcm.absolutePath)
+
+        return runCatching {
+            val pb = ProcessBuilder(cmd).redirectErrorStream(true)
+            pb.environment()["LD_LIBRARY_PATH"] = libDir
+            val p = pb.start()
+            p.inputStream.bufferedReader().readText()
+            p.waitFor() == 0 && outputPcm.exists() && outputPcm.length() > 32_000L
+        }.getOrDefault(false)
+    }
+
+    private fun shazamRecognizePcm(
+        pcmFile: File,
+        startSec: Long,
+        endSec: Long,
+        sourceUrl: String,
+        colorIdx: Int
+    ): DetectedTrack? {
+        return runCatching {
+            val bytes = pcmFile.readBytes()
+            val sampleCount = bytes.size / 2
+            if (sampleCount < ShazamSignature.SAMPLE_RATE * 3) return null
+            val samples = ShortArray(sampleCount)
+            ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(samples)
+
+            val signature = ShazamSignature.from(samples)
+            val encodedSig = Base64.encodeToString(signature.encode(), Base64.NO_WRAP)
+            val dataUri = ShazamSignature.DATA_URI_PREFIX + encodedSig
+            val nowMs = System.currentTimeMillis()
+            val sampleMs = samples.size * 1000L / ShazamSignature.SAMPLE_RATE
+
+            val payload = JSONObject().apply {
+                put("geolocation", JSONObject().apply {
+                    put("altitude", 300)
+                    put("latitude", 28.6139)
+                    put("longitude", 77.2090)
+                })
+                put("signature", JSONObject().apply {
+                    put("samplems", sampleMs)
+                    put("timestamp", nowMs)
+                    put("uri", dataUri)
+                })
+                put("timestamp", nowMs)
+                put("timezone", TimeZone.getDefault().id)
+            }
+
+            val endpoint = "https://amp.shazam.com/discovery/v5/en/US/android/-/tag/" +
+                "${UUID.randomUUID().toString().uppercase()}/${UUID.randomUUID()}" +
+                "?sync=true&webv3=true&sampling=true&connected=&shazamapiversion=v3&sharehub=true&video=v3"
+
+            val req = Request.Builder()
+                .url(endpoint)
+                .header("Content-Language", "en_US")
+                .header("User-Agent", System.getProperty("http.agent") ?: "SoundID/2.1 Android")
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val root = JSONObject(resp.body?.string().orEmpty())
+                val matches = root.optJSONArray("matches")
+                val track = root.optJSONObject("track") ?: return null
+                if (matches == null || matches.length() == 0) return null
+
+                val title = track.optString("title").trim().ifEmpty { "Unknown Song" }
+                val artist = track.optString("subtitle").trim().ifEmpty { "Unknown Artist" }
+                val images = track.optJSONObject("images")
+                val cover = images?.optString("coverarthq")?.takeIf { it.isNotBlank() }
+                    ?: images?.optString("coverart").orEmpty()
+
+                var album = ""
+                val sections = track.optJSONArray("sections")
+                if (sections != null) {
+                    for (i in 0 until sections.length()) {
+                        val meta = sections.getJSONObject(i).optJSONArray("metadata") ?: continue
+                        for (j in 0 until meta.length()) {
+                            val m = meta.getJSONObject(j)
+                            if (m.optString("title").equals("Album", ignoreCase = true)) {
+                                album = m.optString("text").trim()
+                                break
+                            }
+                        }
+                    }
+                }
+
+                buildTrack(
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    coverUrl = cover,
+                    startSec = startSec,
+                    endSec = endSec,
+                    confidence = 95,
+                    source = "Shazam Match",
+                    sourceUrl = sourceUrl,
+                    colorIdx = colorIdx
+                )
+            }
+        }.getOrNull()
+    }
+
+    private fun enrichArtwork(tracks: List<DetectedTrack>): List<DetectedTrack> {
+        return tracks.map { trk ->
+            if (trk.coverUrl.isBlank() && !trk.isUnknown) {
+                val art = fetchItunesArtwork(trk.title, trk.artist)
+                if (art != null) {
+                    trk.copy(
+                        coverUrl = art.first,
+                        album = trk.album.ifBlank { art.second },
+                        appleUrl = art.third.ifBlank { trk.appleUrl }
+                    )
+                } else trk
+            } else trk
+        }
+    }
+
     private fun parseStrictMusicDescription(description: String, duration: Long, sourceUrl: String): List<DetectedTrack> {
         if (description.isBlank()) return emptyList()
         val lines = description.lines().map { it.trim() }.filter { it.isNotEmpty() }
@@ -244,7 +360,6 @@ object MusicRecognizer {
             val low = line.lowercase()
             if (MUSIC_SECTION_HEADER.containsMatchIn(line) && line.length <= 65 && !TS_PATTERN.matcher(line).find()) {
                 inMusicSection = true
-                // Handle inline single-line credit like "Music: Artist - Song Title"
                 val afterColon = line.substringAfter(":", "").trim()
                 if (afterColon.length >= 4 && !NON_MUSIC_CHAPTER.containsMatchIn(afterColon)) {
                     parseSongPair(afterColon)?.let { (artist, title) ->
@@ -254,7 +369,6 @@ object MusicRecognizer {
                 continue
             }
 
-            // Explicit music emoji or prefix on a line
             val hasMusicMarker = line.startsWith("♪") || line.startsWith("🎵") || line.startsWith("🎶") ||
                 low.startsWith("song:") || low.startsWith("track:") || low.startsWith("music:") || low.startsWith("bgm:")
 
@@ -263,8 +377,6 @@ object MusicRecognizer {
                     .removePrefix("♪").removePrefix("🎵").removePrefix("🎶")
                     .replace(Regex("^(song|track|music|bgm)\\s*:\\s*", RegexOption.IGNORE_CASE), "")
                     .trim()
-
-                // Stop music section on unrelated divider/link headings
                 if (inMusicSection && (cleaned.startsWith("http") || cleaned.startsWith("Follow") || cleaned.startsWith("Social") || cleaned.startsWith("PC Specs") || cleaned.startsWith("Gear"))) {
                     inMusicSection = false
                     continue
@@ -280,9 +392,8 @@ object MusicRecognizer {
                         results.add(buildTrack(title, artist, "", "", sec, sec + 45L, 84, "Music Credit", sourceUrl, results.size))
                     }
                 } else if (cleaned.length in 4..90) {
-                    val pair = parseSongPair(cleaned)
-                    if (pair != null) {
-                        results.add(buildTrack(pair.second, pair.first, "", "", 0L, duration.coerceAtLeast(30L), 80, "Music Credit", sourceUrl, results.size))
+                    parseSongPair(cleaned)?.let { (artist, title) ->
+                        results.add(buildTrack(title, artist, "", "", 0L, duration.coerceAtLeast(30L), 80, "Music Credit", sourceUrl, results.size))
                     }
                 }
             }
@@ -330,102 +441,11 @@ object MusicRecognizer {
         }.getOrNull()
     }
 
-    private fun recognizeAudD(
-        chunk: File,
-        apiKey: String,
-        startSec: Long,
-        endSec: Long,
-        sourceUrl: String,
-        sourceLabel: String
-    ): DetectedTrack? {
-        return runCatching {
-            val body = MultipartBody.Builder()
-                .setType(MultipartBody.FORM)
-                .addFormDataPart("api_token", apiKey)
-                .addFormDataPart("return", "apple_music,spotify")
-                .addFormDataPart("file", chunk.name, chunk.asRequestBody("audio/mpeg".toMediaType()))
-                .build()
-            val req = Request.Builder().url("https://api.audd.io/").post(body).build()
-            client.newCall(req).execute().use { resp ->
-                val res = JSONObject(resp.body?.string().orEmpty()).optJSONObject("result") ?: return null
-                val title = res.optString("title").trim().ifEmpty { "Unknown Song" }
-                val artist = res.optString("artist").trim().ifEmpty { "Unknown Artist" }
-                val album = res.optString("album").trim()
-                val spotifyImg = res.optJSONObject("spotify")
-                    ?.optJSONObject("album")
-                    ?.optJSONArray("images")
-                    ?.optJSONObject(0)
-                    ?.optString("url").orEmpty()
-                val appleImg = res.optJSONObject("apple_music")
-                    ?.optJSONObject("artwork")
-                    ?.optString("url")
-                    ?.replace("{w}", "600")
-                    ?.replace("{h}", "600").orEmpty()
-                val cover = spotifyImg.ifBlank { appleImg }
-                val spUrl = res.optJSONObject("spotify")
-                    ?.optJSONObject("external_urls")
-                    ?.optString("spotify").orEmpty()
-                val apUrl = res.optJSONObject("apple_music")?.optString("url").orEmpty()
-                buildTrack(
-                    title = title,
-                    artist = artist,
-                    album = album,
-                    coverUrl = cover,
-                    startSec = startSec,
-                    endSec = endSec,
-                    confidence = 92,
-                    source = sourceLabel,
-                    sourceUrl = sourceUrl,
-                    colorIdx = startSec.toInt(),
-                    overrideSpotify = spUrl,
-                    overrideApple = apUrl
-                )
-            }
-        }.getOrNull()
-    }
-
-    private fun recognizeAcrCloud(chunk: File, s: UserSettings, startSec: Long, endSec: Long, sourceUrl: String): DetectedTrack? {
-        return runCatching {
-            val host = s.acrHost.removePrefix("https://").removePrefix("http://").trimEnd('/')
-            val timestamp = (System.currentTimeMillis() / 1000L).toString()
-            val stringToSign = "POST\n/v1/identify\n${s.acrAccessKey}\naudio\n1\n$timestamp"
-            val mac = Mac.getInstance("HmacSHA1")
-            mac.init(SecretKeySpec(s.acrAccessSecret.toByteArray(Charsets.US_ASCII), "HmacSHA1"))
-            val signature = Base64.getEncoder().encodeToString(mac.doFinal(stringToSign.toByteArray(Charsets.US_ASCII)))
-
-            val body = MultipartBody.Builder()
-                .setType(MultipartBody.FORM)
-                .addFormDataPart("access_key", s.acrAccessKey)
-                .addFormDataPart("sample_bytes", chunk.length().toString())
-                .addFormDataPart("timestamp", timestamp)
-                .addFormDataPart("signature", signature)
-                .addFormDataPart("data_type", "audio")
-                .addFormDataPart("signature_version", "1")
-                .addFormDataPart("sample", chunk.name, chunk.asRequestBody("audio/mpeg".toMediaType()))
-                .build()
-            val req = Request.Builder().url("https://$host/v1/identify").post(body).build()
-            client.newCall(req).execute().use { resp ->
-                val music = JSONObject(resp.body?.string().orEmpty())
-                    .optJSONObject("metadata")?.optJSONArray("music") ?: return null
-                if (music.length() == 0) return null
-                val top = music.getJSONObject(0)
-                val title = top.optString("title").trim().ifEmpty { "Unknown Song" }
-                val artistsArr = top.optJSONArray("artists")
-                val artist = if (artistsArr != null && artistsArr.length() > 0) {
-                    (0 until artistsArr.length()).joinToString(", ") { artistsArr.getJSONObject(it).optString("name") }
-                } else "Unknown Artist"
-                val album = top.optJSONObject("album")?.optString("name").orEmpty()
-                val score = top.optInt("score", 88).coerceIn(40, 99)
-                buildTrack(title, artist, album, "", startSec, endSec, score, "ACRCloud", sourceUrl, startSec.toInt())
-            }
-        }.getOrNull()
-    }
-
     private fun mergeHits(hits: List<DetectedTrack>): List<DetectedTrack> {
         val merged = mutableListOf<DetectedTrack>()
         hits.sortedBy { it.startSec }.forEach { h ->
             val prev = merged.lastOrNull()
-            if (prev != null && prev.title.equals(h.title, true) && prev.artist.equals(h.artist, true) && h.startSec <= prev.endSec + 18) {
+            if (prev != null && prev.title.equals(h.title, true) && prev.artist.equals(h.artist, true) && h.startSec <= prev.endSec + 36) {
                 merged[merged.lastIndex] = prev.copy(
                     endSec = maxOf(prev.endSec, h.endSec),
                     confidence = maxOf(prev.confidence, h.confidence),
@@ -448,9 +468,7 @@ object MusicRecognizer {
         confidence: Int,
         source: String,
         sourceUrl: String,
-        colorIdx: Int,
-        overrideSpotify: String = "",
-        overrideApple: String = ""
+        colorIdx: Int
     ): DetectedTrack {
         val safeTitle = title.ifBlank { "Unknown Song" }
         val safeArtist = artist.ifBlank { "Unknown Artist" }
@@ -458,10 +476,7 @@ object MusicRecognizer {
         val qText = if (safeArtist.startsWith("Unknown", true)) safeTitle else "$safeTitle $safeArtist"
         val q = URLEncoder.encode(qText, "UTF-8")
 
-        // DISTINCT URLs as requested:
-        // YT button -> ORIGINAL song on YouTube
         val youtubeSongUrl = "https://www.youtube.com/results?search_query=$q"
-        // Timeline pill -> EXACT start timestamp in source video
         val videoTimestampUrl = if (UrlHelper.isYouTubeUrl(sourceUrl)) {
             val sep = if ("?" in sourceUrl) "&" else "?"
             "${sourceUrl}${sep}t=${startSec}s"
@@ -476,10 +491,10 @@ object MusicRecognizer {
             endSec = endSec,
             confidence = confidence,
             source = source,
-            spotifyUrl = overrideSpotify.ifBlank { "https://open.spotify.com/search/$q" },
+            spotifyUrl = "https://open.spotify.com/search/$q",
             youtubeSongUrl = youtubeSongUrl,
             videoTimestampUrl = videoTimestampUrl,
-            appleUrl = overrideApple.ifBlank { "https://music.apple.com/search?term=$q" },
+            appleUrl = "https://music.apple.com/search?term=$q",
             colorHex = PALETTE[colorIdx % PALETTE.size],
             isUnknown = isUnknown
         )

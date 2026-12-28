@@ -48,11 +48,12 @@ fun DownloadSheetContent(
     var selected by remember(preview) { mutableStateOf(preview.quickOptions.firstOrNull()) }
     val showMusicIdShortcut = UrlHelper.isSupportedForMusicId(preview.url) && onFindSongs != null
 
+    val p = LocalAppPalette.current
     val sheetBrush = Brush.verticalGradient(
-        colors = listOf(Color(0xF50B2130), Color(0xF806121B))
+        colors = listOf(p.sheetTop, p.sheetBottom)
     )
     val sheetBorder = Brush.linearGradient(
-        colors = listOf(Color(0x7090F0FF), Color(0x18FFFFFF))
+        colors = listOf(p.borderTop, p.borderBottom)
     )
 
     Column(
@@ -70,7 +71,7 @@ fun DownloadSheetContent(
                 .width(42.dp)
                 .height(4.dp)
                 .clip(CircleShape)
-                .background(Color(0x55A5F3FC))
+                .background(p.borderTop)
                 .align(Alignment.CenterHorizontally)
         )
         Spacer(Modifier.height(14.dp))
@@ -112,14 +113,14 @@ fun DownloadSheetContent(
                         modifier = Modifier
                             .size(width = 72.dp, height = 48.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF102A3A))
+                            .background(p.dialogBg)
                     )
                 } else {
                     Box(
                         modifier = Modifier
                             .size(width = 72.dp, height = 48.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF102A3A)),
+                            .background(p.dialogBg),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.Outlined.PlayArrow, null, tint = AppColors.Aqua)
@@ -231,9 +232,9 @@ fun DownloadSheetContent(
             onClick = { selected?.let(onDownload) ?: onDismiss() },
             modifier = Modifier.fillMaxWidth()
         ) {
-            Icon(Icons.Outlined.Download, null, tint = Color(0xFF03141C), modifier = Modifier.size(19.dp))
+            Icon(Icons.Outlined.Download, null, tint = p.onAccent, modifier = Modifier.size(19.dp))
             Spacer(Modifier.width(8.dp))
-            Text("Download", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color(0xFF03141C))
+            Text("Download", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = p.onAccent)
         }
         Spacer(Modifier.height(6.dp))
     }
@@ -241,11 +242,12 @@ fun DownloadSheetContent(
 
 @Composable
 private fun FormatRow(option: FormatOption, selected: Boolean, onClick: () -> Unit) {
+    val p = LocalAppPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) Color(0x2238E8FF) else Color.Transparent)
+            .background(if (selected) p.navActivePill else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(vertical = 10.dp, horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -254,13 +256,13 @@ private fun FormatRow(option: FormatOption, selected: Boolean, onClick: () -> Un
             modifier = Modifier
                 .size(34.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(if (selected) Color(0x3338E8FF) else Color(0x16FFFFFF)),
+                .background(if (selected) p.accent.copy(alpha = 0.22f) else Color(0x16FFFFFF)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = if (option.kind == MediaKind.AUDIO) Icons.Outlined.MusicNote else Icons.Outlined.SmartDisplay,
                 contentDescription = null,
-                tint = if (selected) AppColors.Aqua else AppColors.TextSecondary,
+                tint = if (selected) p.accent else AppColors.TextSecondary,
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -281,12 +283,12 @@ private fun FormatRow(option: FormatOption, selected: Boolean, onClick: () -> Un
             modifier = Modifier
                 .size(22.dp)
                 .clip(CircleShape)
-                .background(if (selected) AppColors.Aqua else Color.Transparent)
-                .border(1.6.dp, if (selected) AppColors.Aqua else Color(0x55FFFFFF), CircleShape),
+                .background(if (selected) p.accent else Color.Transparent)
+                .border(1.6.dp, if (selected) p.accent else Color(0x55FFFFFF), CircleShape),
             contentAlignment = Alignment.Center
         ) {
             if (selected) {
-                Icon(Icons.Outlined.Check, null, tint = Color(0xFF03141C), modifier = Modifier.size(14.dp))
+                Icon(Icons.Outlined.Check, null, tint = p.onAccent, modifier = Modifier.size(14.dp))
             }
         }
     }

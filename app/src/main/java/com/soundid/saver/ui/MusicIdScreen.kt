@@ -95,6 +95,7 @@ fun MusicIdScreen(
 
                 Spacer(Modifier.height(14.dp))
 
+                val p = LocalAppPalette.current
                 OutlinedTextField(
                     value = url,
                     onValueChange = onUrlChange,
@@ -114,8 +115,8 @@ fun MusicIdScreen(
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = AppColors.Aqua,
                         unfocusedBorderColor = Color(0x33FFFFFF),
-                        focusedContainerColor = Color(0x3305131E),
-                        unfocusedContainerColor = Color(0x2805131E),
+                        focusedContainerColor = Color(0x28000000),
+                        unfocusedContainerColor = Color(0x20000000),
                         focusedTextColor = AppColors.TextPrimary,
                         unfocusedTextColor = AppColors.TextPrimary
                     )
@@ -128,13 +129,13 @@ fun MusicIdScreen(
                     onClick = onScan,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Outlined.GraphicEq, null, tint = Color(0xFF03141C), modifier = Modifier.size(19.dp))
+                    Icon(Icons.Outlined.GraphicEq, null, tint = p.onAccent, modifier = Modifier.size(19.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = if (scanning) "Listening to audio…" else "Find Songs",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF03141C)
+                        color = p.onAccent
                     )
                 }
             }
@@ -256,6 +257,7 @@ private fun SongBentoCard(
     onMusicAppClick: () -> Unit,
     onYoutubeSongClick: () -> Unit
 ) {
+    val p = LocalAppPalette.current
     GlassBentoCard(
         modifier = modifier,
         cornerRadius = 20.dp,
@@ -270,8 +272,8 @@ private fun SongBentoCard(
                 .background(
                     Brush.linearGradient(
                         listOf(
-                            Color(track.colorHex).copy(alpha = 0.36f),
-                            Color(0xFF0A1D2B)
+                            Color(track.colorHex).copy(alpha = 0.34f),
+                            p.dialogBg
                         )
                     )
                 )
@@ -284,7 +286,6 @@ private fun SongBentoCard(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                // Sleek aquatic vinyl fallback when no cover is found
                 Column(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.Center,
@@ -314,7 +315,7 @@ private fun SongBentoCard(
                     .fillMaxWidth()
                     .height(48.dp)
                     .align(Alignment.BottomCenter)
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC04101A))))
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
             )
 
             // Confidence badge (top-right)
@@ -323,11 +324,11 @@ private fun SongBentoCard(
                     .align(Alignment.TopEnd)
                     .padding(7.dp)
                     .clip(CircleShape)
-                    .background(Color(0xAA06141F))
+                    .background(Color(0xAA000000))
                     .border(0.8.dp, Color(0x44FFFFFF), CircleShape)
                     .padding(horizontal = 7.dp, vertical = 3.dp)
             ) {
-                Text("${track.confidence}%", color = AppColors.TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Text("${track.confidence}%", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
 
             // Clickable Timeline pill (bottom-left) -> opens video at EXACT timestamp
@@ -336,13 +337,13 @@ private fun SongBentoCard(
                     .align(Alignment.BottomStart)
                     .padding(7.dp)
                     .clip(CircleShape)
-                    .background(Color(0xCC061622))
-                    .border(0.8.dp, Color(0x8838E8FF), CircleShape)
+                    .background(Color(0xCC000000))
+                    .border(0.8.dp, p.navActiveBorder, CircleShape)
                     .clickable(onClick = onTimelineClick)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Outlined.PlayArrow, null, tint = AppColors.Aqua, modifier = Modifier.size(12.dp))
+                Icon(Icons.Outlined.PlayArrow, null, tint = p.accent, modifier = Modifier.size(12.dp))
                 Spacer(Modifier.width(2.dp))
                 Text(
                     text = formatDuration(track.startSec),
@@ -384,14 +385,14 @@ private fun SongBentoCard(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(11.dp))
-                    .background(Color(0x2622D3EE))
-                    .border(0.8.dp, Color(0x5538E8FF), RoundedCornerShape(11.dp))
+                    .background(p.navActivePill)
+                    .border(0.8.dp, p.navActiveBorder, RoundedCornerShape(11.dp))
                     .clickable(onClick = onMusicAppClick)
                     .padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Outlined.LibraryMusic, null, tint = AppColors.Aqua, modifier = Modifier.size(13.dp))
+                Icon(Icons.Outlined.LibraryMusic, null, tint = p.accent, modifier = Modifier.size(13.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Play", color = AppColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             }
@@ -422,12 +423,13 @@ private fun MusicAppPickerDialog(
     onOpenWebSpotify: () -> Unit
 ) {
     val context = LocalContext.current
+    val p = LocalAppPalette.current
     val apps = remember { MusicAppLauncher.discoverMusicApps(context) }
     var rememberChoice by remember { mutableStateOf(true) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF0A1D2B),
+        containerColor = p.dialogBg,
         title = {
             Column {
                 Text("Open song in…", color = AppColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
@@ -453,7 +455,7 @@ private fun MusicAppPickerDialog(
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Outlined.LibraryMusic, null, tint = AppColors.Aqua, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Outlined.LibraryMusic, null, tint = p.accent, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(12.dp))
                             Text(app.label, color = AppColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                             Icon(Icons.Outlined.ChevronRight, null, tint = AppColors.TextMuted, modifier = Modifier.size(18.dp))
@@ -469,7 +471,7 @@ private fun MusicAppPickerDialog(
                         Checkbox(
                             checked = rememberChoice,
                             onCheckedChange = { rememberChoice = it },
-                            colors = CheckboxDefaults.colors(checkedColor = AppColors.Aqua, checkmarkColor = Color(0xFF03141C))
+                            colors = CheckboxDefaults.colors(checkedColor = p.accent, checkmarkColor = p.onAccent)
                         )
                         Text("Always use this app", color = AppColors.TextSecondary, fontSize = 12.sp)
                     }
@@ -478,7 +480,7 @@ private fun MusicAppPickerDialog(
         },
         confirmButton = {
             TextButton(onClick = onOpenWebSpotify) {
-                Text("Browser / Spotify", color = AppColors.Aqua, fontWeight = FontWeight.SemiBold)
+                Text("Browser / Spotify", color = p.accent, fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {

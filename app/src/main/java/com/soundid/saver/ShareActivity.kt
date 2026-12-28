@@ -77,7 +77,10 @@ class ShareActivity : ComponentActivity() {
                 loading = false
             }
 
-            SoundIDTheme {
+            val prefs = remember { AppPreferences(this@ShareActivity) }
+            val settings by prefs.settingsFlow.collectAsState(initial = com.soundid.saver.data.UserSettings())
+
+            SoundIDTheme(themeMode = settings.themeMode) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
