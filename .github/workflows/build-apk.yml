@@ -27,7 +27,7 @@ jobs:
 
       - name: Prepare Release Assets (APK + Open Source archive)
         run: |
-          TAG="v3.4.0"
+          TAG="v3.5.0"
           mkdir -p release-assets
           cp app/build/outputs/apk/release/*.apk "release-assets/Prism-${TAG}-arm64.apk"
           git archive --format=zip --prefix="prism-android-${TAG}/" -o "release-assets/Prism-${TAG}-source.zip" HEAD
@@ -36,35 +36,33 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Prism-v3.4.0-arm64-release
-          path: release-assets/Prism-v3.4.0-arm64.apk
+          name: Prism-v3.5.0-arm64-release
+          path: release-assets/Prism-v3.5.0-arm64.apk
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v3.4.0"
+          TAG="v3.5.0"
           cat <<'EOF' > /tmp/release-notes.md
-          **Prism v3.4.0** — **Instagram Reels Fix & Snaptube-Style Title/Cover Previews**
+          **Prism v3.5.0** — **Public Instagram Reels Fixed (Live-Verified HD MP4 & Cover!)**
 
           ### What's Fixed
-          - **New Native `InstagramFetcher.kt` (2026 Endpoints)**:
-            - Parses Instagram's public `/embed/captioned/` page **and** `<script type="application/json" data-sjs>` payload directly via OkHttp BoringSSL + DoH (`1.1.1.1` / `8.8.8.8`) — no retired GraphQL `doc_id`s and no login required for public Reels!
-            - Shows the real **Reel caption, `@username`, duration, and HD cover** inside the share popup, caches the direct MP4 URL for 5 minutes, and downloads straight at full 5G+ speed!
-          - **Snaptube-Style Share Popup Covers & Titles**:
-            - Rejects generic placeholder titles like `"Instagram"`, `"TikTok"`, `"X"`, or `"Login"` instead of letting them hide the real title/cover.
-            - Sends proper browser `User-Agent` & `Referer` headers when loading cover thumbnails in `DownloadSheet.kt` (fixes blank covers on Instagram/TikTok/X CDNs).
-            - Shows a clean loading spinner in the cover box while fetching metadata and displays the creator handle underneath.
-          - **Cleaner Instagram Errors**: Turns truncated `[Instagram] <id>:` errors into a clear, readable message.
-          - **Fixed `yt-dlp` Instagram Fallback**: Stops forcing a mobile Pixel User-Agent onto Instagram's built-in extractor.
+          - **Live-Verified Public Instagram Reel Downloads**: Upgraded `InstagramFetcher.kt` to a 4-layer zero-login pipeline:
+            1. **`n.zzinstagram.com` / `eeinstagram.com`** — returns `@username`, exact caption, crisp HD JPEG cover, and real progressive HD MP4 with audio (verified live on `DhfrASLxlau`!).
+            2. **Instagram `/embed/captioned/`** (`contextJSON`, `video_url`, `EmbeddedMediaImage`).
+            3. **2026 `data-sjs` HTML JSON matrix** (`xig_polaris_media.if_not_gated_logged_out`, `video_versions`, `video_dash_manifest`).
+            4. **`kkinstagram.com` direct MP4 mirror backup** (verified via HTTP Range probe).
+          - **No More Stale Empty Cache**: Never caches an entry with an empty `videoUrl`, so tapping Download always retries fresh mirrors if preview only got the title/cover.
+          - **Cover & Video Header Fix**: Avoids sending a mismatched `instagram.com` `Referer` header to `eeinstagram` / `kkinstagram` mirror streams and cover JPEGs.
 
           ### Assets
-          - **Prism-v3.4.0-arm64.apk** — Installable Android APK (`arm64-v8a`, Android 8.0+)
-          - **Prism-v3.4.0-source.zip** — Complete open-source archive
+          - **Prism-v3.5.0-arm64.apk** — Installable Android APK (`arm64-v8a`, Android 8.0+)
+          - **Prism-v3.5.0-source.zip** — Complete open-source archive
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
             gh release edit "$TAG" --notes-file /tmp/release-notes.md
           else
-            gh release create "$TAG" release-assets/* --title "Prism v3.4.0 — Instagram Reels Fix & Share Previews" --notes-file /tmp/release-notes.md --latest
+            gh release create "$TAG" release-assets/* --title "Prism v3.5.0 — Public Instagram Reels Fixed" --notes-file /tmp/release-notes.md --latest
           fi

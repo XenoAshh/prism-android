@@ -297,31 +297,41 @@ object DownloadEngine {
                 updateTask(task.id) { it.copy(progress = 0f, statusLine = "Trying backup engine…") }
             }
 
-            // Fast Path: Native Instagram Reel/Post downloader (embed/captioned + data-sjs, zero login!)
+            // Fast Path: Native Instagram Reel/Post downloader (live-verified mirrors + data-sjs, zero login!)
             if (UrlHelper.isInstagramUrl(task.url)) {
                 val ig = InstagramFetcher.fetch(http, task.url)
-                if (ig != null && ig.videoUrl.isNotBlank()) {
-                    val directOut = downloadDirectMedia(
-                        context = context,
-                        task = task,
-                        mediaUrl = ig.videoUrl,
-                        scrapedTitle = ig.title,
-                        referer = "https://www.instagram.com/",
-                        outDir = outDir,
-                        onProgress = onProgress
-                    )
-                    if (directOut != null) {
-                        if (settings.autoDeleteTemp) tmpDir.deleteRecursively()
-                        MediaScannerConnection.scanFile(context, arrayOf(directOut.absolutePath), null, null)
-                        updateTask(task.id) {
-                            it.copy(
-                                status = DownloadStatus.COMPLETED,
-                                progress = 1f,
-                                statusLine = "Saved to Downloads/SoundID",
-                                outputPath = directOut.absolutePath
-                            )
+                if (ig != null) {
+                    val candidates = (listOf(ig.videoUrl) + ig.backupVideoUrls)
+                        .filter { it.startsWith("http") }
+                        .distinct()
+                    for (candUrl in candidates) {
+                        if (task.id in cancelledIds) break
+                        val ref = if (candUrl.contains("instagram.com", true) || candUrl.contains("cdninstagram", true) || candUrl.contains("fbcdn", true)) {
+                            if (candUrl.contains("zzinstagram", true) || candUrl.contains("eeinstagram", true) || candUrl.contains("kkinstagram", true)) ""
+                            else "https://www.instagram.com/"
+                        } else ""
+                        val directOut = downloadDirectMedia(
+                            context = context,
+                            task = task,
+                            mediaUrl = candUrl,
+                            scrapedTitle = ig.title,
+                            referer = ref,
+                            outDir = outDir,
+                            onProgress = onProgress
+                        )
+                        if (directOut != null) {
+                            if (settings.autoDeleteTemp) tmpDir.deleteRecursively()
+                            MediaScannerConnection.scanFile(context, arrayOf(directOut.absolutePath), null, null)
+                            updateTask(task.id) {
+                                it.copy(
+                                    status = DownloadStatus.COMPLETED,
+                                    progress = 1f,
+                                    statusLine = "Saved to Downloads/SoundID",
+                                    outputPath = directOut.absolutePath
+                                )
+                            }
+                            return@withContext Result.success(directOut)
                         }
-                        return@withContext Result.success(directOut)
                     }
                 }
                 if (task.id in cancelledIds) {

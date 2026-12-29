@@ -114,10 +114,11 @@ fun DownloadSheetContent(
                         }.getOrDefault("")
                     }
                     val imgReq = remember(preview.thumbnailUrl, origin) {
+                        val isMirror = preview.thumbnailUrl.contains("eeinstagram", true) || preview.thumbnailUrl.contains("kkinstagram", true)
                         coil.request.ImageRequest.Builder(context)
                             .data(preview.thumbnailUrl)
                             .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-                            .apply { if (origin.isNotBlank()) addHeader("Referer", origin) }
+                            .apply { if (origin.isNotBlank() && !isMirror) addHeader("Referer", origin) }
                             .crossfade(true)
                             .build()
                     }
