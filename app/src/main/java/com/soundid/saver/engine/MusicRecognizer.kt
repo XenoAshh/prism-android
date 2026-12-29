@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -36,7 +37,7 @@ import kotlin.math.sqrt
 import kotlin.math.tanh
 
 /**
- * YouTube-Only Zero-Key Background Music Recognition Engine (v2.5.0).
+ * YouTube-Only Zero-Key Background Music Recognition Engine (Prism v3.0.0).
  *
  * Audio fetch pipeline (no API keys):
  * 1. NewPipeExtractor v0.27.1 (Rhino JS solves signature/n-param) + OkHttp DoH (1.1.1.1/8.8.8.8)
@@ -46,12 +47,13 @@ import kotlin.math.tanh
  *
  * Audio decode pipeline:
  * 1. NativeAudioDecoder (pure Android SDK MediaExtractor + MediaCodec hardware decoder — ZERO LD_LIBRARY_PATH issues!)
- * 2. Fixed libffmpeg.so fallback with REAL youtubedl-android LD_LIBRARY_PATH (python/usr/lib:ffmpeg/usr/lib:aria2c/usr/lib:nativeLibraryDir)
+ * 2. Fixed libffmpeg.so fallback with LD_LIBRARY_PATH, SSL_CERT_FILE, Chrome UA & HLS reconnect flags
  *
  * Recognition pipeline:
- * - Up to 24 sliding 10-second windows across the video
+ * - Up to 14 smart sliding 10-second windows across the video (paced to avoid Shazam HTTP 429)
  * - Mid/Side (L - R) vocal cancellation + 180 Hz rumble filter + tanh RMS normalization (beats loud gunshots & voiceovers!)
  * - Live-tested Shazam constellation fingerprinting (ShazamSignature.kt, GPL-3.0 SongRec port)
+ * - Full-video song deduplication with start–end timeline ranges & clean youtu.be/<id>?t=<sec> jump links
  * - Live streaming results + iTunes / Deezer HD album cover enrichment
  */
 object MusicRecognizer {
@@ -257,22 +259,22 @@ object MusicRecognizer {
             val decodedSec = (pcmFile.length() / bytesPerSec).coerceAtLeast(1L)
             val effectiveDur = if (duration > 0L) minOf(duration, decodedSec) else decodedSec
 
-            // Thorough sliding-window coverage across the whole video (up to 24 windows of 10s!)
+            // Smart evenly-spaced coverage across the whole video (max 14 windows of 10s to avoid Shazam HTTP 429)
             val windowSec = 10L
-            val stepSec = when {
-                effectiveDur <= 60L -> 10L
-                effectiveDur <= 180L -> 12L
-                effectiveDur <= 360L -> 16L
-                effectiveDur <= 540L -> 22L
-                else -> 26L
+            val maxWindows = 14
+            val starts = if (effectiveDur <= windowSec) {
+                listOf(0L)
+            } else {
+                val count = minOf(maxWindows, ((effectiveDur + windowSec - 1) / windowSec).toInt()).coerceAtLeast(1)
+                if (count == 1) {
+                    listOf(0L)
+                } else {
+                    val lastStart = (effectiveDur - windowSec).coerceAtLeast(0L)
+                    (0 until count).map { i ->
+                        ((lastStart * i) / (count - 1)).coerceIn(0L, lastStart)
+                    }.distinct()
+                }
             }
-            val starts = mutableListOf<Long>()
-            var pos = 0L
-            while (pos < effectiveDur && starts.size < 24) {
-                starts.add(pos)
-                pos += stepSec
-            }
-            if (starts.isEmpty()) starts.add(0L)
 
             val rawHits = mutableListOf<DetectedTrack>()
             val mutex = Mutex()
@@ -280,7 +282,42 @@ object MusicRecognizer {
             val httpSuccessCount = AtomicInteger(0)
             val rateLimitedCount = AtomicInteger(0)
             val lastErrorMsg = AtomicReference<String?>(null)
-            val apiGate = Semaphore(2)
+            val apiGate = Semaphore(1)
+            val lastApiCallMs = java.util.concurrent.atomic.AtomicLong(0L)
+            val consecutive429 = AtomicInteger(0)
+
+            suspend fun callShazamPaced(
+                samples: ShortArray,
+                startSec: Long,
+                endSec: Long,
+                colorIdx: Int
+            ): ShazamResult {
+                if (consecutive429.get() >= 2) {
+                    return ShazamResult.RateLimited
+                }
+                val sinceLast = System.currentTimeMillis() - lastApiCallMs.get()
+                if (sinceLast < 380L) {
+                    delay(380L - sinceLast)
+                }
+                lastApiCallMs.set(System.currentTimeMillis())
+                val first = shazamRecognize(samples, startSec, endSec, url, colorIdx)
+                if (first !is ShazamResult.RateLimited) {
+                    if (first is ShazamResult.Matched || first is ShazamResult.NoMatch) {
+                        consecutive429.set(0)
+                    }
+                    return first
+                }
+                // Back off once on HTTP 429 before giving up on this window
+                delay(3000L)
+                lastApiCallMs.set(System.currentTimeMillis())
+                val retry = shazamRecognize(samples, startSec, endSec, url, colorIdx)
+                if (retry is ShazamResult.RateLimited) {
+                    consecutive429.incrementAndGet()
+                } else if (retry is ShazamResult.Matched || retry is ShazamResult.NoMatch) {
+                    consecutive429.set(0)
+                }
+                return retry
+            }
 
             onStatus("Scanning ${starts.size} spots for songs…", 0.28f)
 
@@ -307,33 +344,35 @@ object MusicRecognizer {
 
                         var hit: DetectedTrack? = null
                         apiGate.withPermit {
-                            // Pass 1: normalized mono (catches clean tracks & intros)
-                            when (val res1 = shazamRecognize(monoNorm, startSec, endSec, url, idx)) {
-                                is ShazamResult.Matched -> {
-                                    httpSuccessCount.incrementAndGet()
-                                    hit = res1.track
-                                }
-                                is ShazamResult.NoMatch -> httpSuccessCount.incrementAndGet()
-                                is ShazamResult.RateLimited -> {
-                                    rateLimitedCount.incrementAndGet()
-                                    lastErrorMsg.compareAndSet(null, "Rate-limited by Shazam (HTTP 429). Wait 30s and retry.")
-                                }
-                                is ShazamResult.Error -> lastErrorMsg.compareAndSet(null, res1.message)
-                            }
-
-                            // Pass 2: aggressive vocal-cut stereo-side (L - R) + 180Hz rumble filter + tanh RMS norm
-                            if (hit == null && sideNorm != null && rateLimitedCount.get() == 0) {
-                                when (val res2 = shazamRecognize(sideNorm, startSec, endSec, url, idx)) {
+                            if (consecutive429.get() < 2) {
+                                // Pass 1: normalized mono (catches clean tracks & intros)
+                                when (val res1 = callShazamPaced(monoNorm, startSec, endSec, idx)) {
                                     is ShazamResult.Matched -> {
                                         httpSuccessCount.incrementAndGet()
-                                        hit = res2.track
+                                        hit = res1.track
                                     }
                                     is ShazamResult.NoMatch -> httpSuccessCount.incrementAndGet()
                                     is ShazamResult.RateLimited -> {
                                         rateLimitedCount.incrementAndGet()
                                         lastErrorMsg.compareAndSet(null, "Rate-limited by Shazam (HTTP 429). Wait 30s and retry.")
                                     }
-                                    is ShazamResult.Error -> lastErrorMsg.compareAndSet(null, res2.message)
+                                    is ShazamResult.Error -> lastErrorMsg.compareAndSet(null, res1.message)
+                                }
+
+                                // Pass 2: aggressive vocal-cut stereo-side (L - R) + 180Hz rumble filter + tanh RMS norm
+                                if (hit == null && sideNorm != null && consecutive429.get() == 0) {
+                                    when (val res2 = callShazamPaced(sideNorm, startSec, endSec, idx)) {
+                                        is ShazamResult.Matched -> {
+                                            httpSuccessCount.incrementAndGet()
+                                            hit = res2.track
+                                        }
+                                        is ShazamResult.NoMatch -> httpSuccessCount.incrementAndGet()
+                                        is ShazamResult.RateLimited -> {
+                                            rateLimitedCount.incrementAndGet()
+                                            lastErrorMsg.compareAndSet(null, "Rate-limited by Shazam (HTTP 429). Wait 30s and retry.")
+                                        }
+                                        is ShazamResult.Error -> lastErrorMsg.compareAndSet(null, res2.message)
+                                    }
                                 }
                             }
                         }
@@ -349,7 +388,7 @@ object MusicRecognizer {
                             onTracksUpdate(enrichArtwork(liveList))
                             onStatus("Found ${liveList.size} song(s) · $done/${starts.size} checked", pct)
                         } else {
-                            val count = mutex.withLock { rawHits.size }
+                            val count = mutex.withLock { mergeHits(rawHits).size }
                             onStatus("Scanning $done/${starts.size} ($count found)…", pct)
                         }
                     }
@@ -497,21 +536,43 @@ object MusicRecognizer {
             File(packages, "aria2c/usr/lib").absolutePath,
             nativeDir
         ).joinToString(":")
+        val certPem = File(packages, "python/usr/etc/tls/cert.pem")
+        val isHttp = inputSpec.startsWith("http://", true) || inputSpec.startsWith("https://", true)
+        val chromeUa = "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
         var lastErr: String? = null
         for (ch in intArrayOf(2, 1)) {
             val res = runCatching {
-                val cmd = listOf(
+                val cmd = mutableListOf(
                     ffmpegBin.absolutePath,
-                    "-y", "-threads", "0",
-                    "-t", "$maxSec",
-                    "-i", inputSpec,
-                    "-vn", "-ac", "$ch", "-ar", "$SAMPLE_RATE",
-                    "-f", "s16le", "-acodec", "pcm_s16le",
-                    outputPcm.absolutePath
+                    "-y", "-threads", "0"
+                )
+                if (isHttp) {
+                    cmd.addAll(
+                        listOf(
+                            "-user_agent", chromeUa,
+                            "-headers", "Referer: https://www.youtube.com/\r\nOrigin: https://www.youtube.com\r\n",
+                            "-reconnect", "1",
+                            "-reconnect_streamed", "1",
+                            "-reconnect_delay_max", "2"
+                        )
+                    )
+                }
+                cmd.addAll(
+                    listOf(
+                        "-t", "$maxSec",
+                        "-i", inputSpec,
+                        "-vn", "-ac", "$ch", "-ar", "$SAMPLE_RATE",
+                        "-f", "s16le", "-acodec", "pcm_s16le",
+                        outputPcm.absolutePath
+                    )
                 )
                 val pb = ProcessBuilder(cmd).redirectErrorStream(true)
-                pb.environment()["LD_LIBRARY_PATH"] = ldPath
+                val env = pb.environment()
+                env["LD_LIBRARY_PATH"] = ldPath
+                if (certPem.exists()) {
+                    env["SSL_CERT_FILE"] = certPem.absolutePath
+                }
                 val p = pb.start()
                 val log = p.inputStream.bufferedReader().readText()
                 val code = p.waitFor()
@@ -854,21 +915,33 @@ object MusicRecognizer {
         }.getOrNull()
     }
 
+    /**
+     * Full-video deduplication: merges identical (title, artist) hits anywhere in the video
+     * into one crisp card showing the full earliest-start → latest-end timeline range.
+     */
     private fun mergeHits(hits: List<DetectedTrack>): List<DetectedTrack> {
-        val merged = mutableListOf<DetectedTrack>()
+        val bySong = linkedMapOf<String, DetectedTrack>()
         hits.sortedBy { it.startSec }.forEach { h ->
-            val prev = merged.lastOrNull()
-            if (prev != null && prev.title.equals(h.title, true) && prev.artist.equals(h.artist, true) && h.startSec <= prev.endSec + 45) {
-                merged[merged.lastIndex] = prev.copy(
-                    endSec = maxOf(prev.endSec, h.endSec),
-                    confidence = maxOf(prev.confidence, h.confidence),
-                    coverUrl = prev.coverUrl.ifBlank { h.coverUrl }
+            val key = "${h.title.lowercase().trim()}|${h.artist.lowercase().trim()}"
+            val existing = bySong[key]
+            if (existing != null) {
+                val earliest = if (h.startSec < existing.startSec) h else existing
+                bySong[key] = existing.copy(
+                    startSec = minOf(existing.startSec, h.startSec),
+                    endSec = maxOf(existing.endSec, h.endSec),
+                    confidence = maxOf(existing.confidence, h.confidence),
+                    coverUrl = existing.coverUrl.ifBlank { h.coverUrl },
+                    album = existing.album.ifBlank { h.album },
+                    videoTimestampUrl = earliest.videoTimestampUrl,
+                    appleUrl = existing.appleUrl.ifBlank { h.appleUrl }
                 )
             } else {
-                merged.add(h.copy(colorHex = PALETTE[merged.size % PALETTE.size]))
+                bySong[key] = h
             }
         }
-        return merged
+        return bySong.values
+            .sortedBy { it.startSec }
+            .mapIndexed { idx, track -> track.copy(colorHex = PALETTE[idx % PALETTE.size]) }
     }
 
     private fun buildTrack(
@@ -890,8 +963,13 @@ object MusicRecognizer {
         val q = URLEncoder.encode(qText, "UTF-8")
 
         val youtubeSongUrl = "https://www.youtube.com/results?search_query=$q"
-        val sep = if ("?" in sourceUrl) "&" else "?"
-        val videoTimestampUrl = "${sourceUrl}${sep}t=${startSec}s"
+        val videoId = YouTubeAudioFetcher.extractVideoId(sourceUrl)
+        val videoTimestampUrl = if (!videoId.isNullOrBlank()) {
+            "https://youtu.be/$videoId?t=$startSec"
+        } else {
+            val sep = if ("?" in sourceUrl) "&" else "?"
+            "${sourceUrl}${sep}t=${startSec}"
+        }
 
         return DetectedTrack(
             title = safeTitle,

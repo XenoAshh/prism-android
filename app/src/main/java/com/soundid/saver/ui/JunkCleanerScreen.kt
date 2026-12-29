@@ -161,7 +161,7 @@ fun JunkCleanerScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "${categories.sumOf { it.items.size }} item(s) across app cache & SoundID downloads.",
+                                    text = "${categories.sumOf { it.items.size }} item(s) across app cache & Prism downloads.",
                                     color = AppColors.TextSecondary,
                                     fontSize = 11.sp,
                                     lineHeight = 15.sp

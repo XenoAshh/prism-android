@@ -39,7 +39,7 @@ class SoundIDApp : Application() {
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             runCatching {
                 val trace = buildString {
-                    appendLine("SoundID v${BuildConfig.VERSION_NAME} (${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE})")
+                    appendLine("Prism v${BuildConfig.VERSION_NAME} (${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE})")
                     appendLine("Thread: ${thread.name}")
                     appendLine()
                     appendLine(throwable.stackTraceToString().take(4000))

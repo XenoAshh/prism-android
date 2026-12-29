@@ -63,7 +63,7 @@ fun MusicIdScreen(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 14.dp, bottom = 112.dp),
+        contentPadding = PaddingValues(top = 14.dp, bottom = 128.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Header Bento Card
@@ -327,25 +327,31 @@ private fun SongBentoCard(
                 Text("${track.confidence}%", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
 
-            // Clickable Timeline pill (bottom-left) -> opens video at EXACT timestamp
+            // Clickable Timeline range pill (bottom-left) -> opens video at EXACT startSec
+            val timelineLabel = if (track.endSec > track.startSec + 2L) {
+                "${formatDuration(track.startSec)}–${formatDuration(track.endSec)}"
+            } else {
+                formatDuration(track.startSec)
+            }
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(7.dp)
                     .clip(CircleShape)
-                    .background(Color(0xCC000000))
+                    .background(Color(0xD8000000))
                     .border(0.8.dp, p.navActiveBorder, CircleShape)
                     .clickable(onClick = onTimelineClick)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Outlined.PlayArrow, null, tint = p.accent, modifier = Modifier.size(12.dp))
+                Icon(Icons.Outlined.PlayArrow, null, tint = p.accent, modifier = Modifier.size(11.dp))
                 Spacer(Modifier.width(2.dp))
                 Text(
-                    text = formatDuration(track.startSec),
+                    text = timelineLabel,
                     color = Color.White,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
                 )
             }
         }

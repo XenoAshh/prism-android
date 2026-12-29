@@ -267,7 +267,7 @@ private fun MainApp(initialMusicUrl: String) {
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(horizontal = 16.dp),
-                                contentPadding = PaddingValues(top = 14.dp, bottom = 116.dp),
+                                contentPadding = PaddingValues(top = 14.dp, bottom = 128.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 // Clean Minimal Brand Row (no status badge clutter)
@@ -280,7 +280,7 @@ private fun MainApp(initialMusicUrl: String) {
                                     ) {
                                         Image(
                                             painter = painterResource(R.drawable.ic_launcher_fg),
-                                            contentDescription = "SoundID",
+                                            contentDescription = "Prism",
                                             modifier = Modifier
                                                 .size(44.dp)
                                                 .clip(RoundedCornerShape(13.dp))
@@ -288,8 +288,8 @@ private fun MainApp(initialMusicUrl: String) {
                                         )
                                         Spacer(Modifier.width(12.dp))
                                         Column {
-                                            Text("SoundID", color = AppColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                                            Text("Media Saver · MP3 & MP4 4K", color = AppColors.TextSecondary, fontSize = 12.sp)
+                                            Text("Prism", color = AppColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                                            Text("Video Saver · Song Finder", color = AppColors.TextSecondary, fontSize = 12.sp)
                                         }
                                     }
                                 }
@@ -363,7 +363,7 @@ private fun MainApp(initialMusicUrl: String) {
                                             ) {
                                                 Icon(Icons.Outlined.IosShare, null, tint = p.accent, modifier = Modifier.size(22.dp))
                                                 Text(
-                                                    "Tap Share → SoundID inside YouTube, Instagram, or Chrome for the instant popup sheet.",
+                                                    "Tap Share → Prism inside YouTube, Instagram, or Chrome for the instant popup sheet.",
                                                     color = AppColors.TextSecondary,
                                                     fontSize = 12.sp,
                                                     lineHeight = 17.sp
@@ -492,7 +492,7 @@ private fun MainApp(initialMusicUrl: String) {
                     Button(
                         onClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("SoundID crash", trace))
+                            cm.setPrimaryClip(ClipData.newPlainText("Prism crash", trace))
                             Toast.makeText(context, "Copied crash report", Toast.LENGTH_SHORT).show()
                             crashLogText = null
                         },

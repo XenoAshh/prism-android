@@ -27,45 +27,41 @@ jobs:
 
       - name: Prepare Release Assets (APK + Open Source archive)
         run: |
-          TAG="v2.5.0"
+          TAG="v3.0.0"
           mkdir -p release-assets
-          cp app/build/outputs/apk/release/*.apk "release-assets/SoundID-${TAG}-arm64.apk"
-          git archive --format=zip --prefix="soundid-android-${TAG}/" -o "release-assets/SoundID-${TAG}-source.zip" HEAD
+          cp app/build/outputs/apk/release/*.apk "release-assets/Prism-${TAG}-arm64.apk"
+          git archive --format=zip --prefix="prism-android-${TAG}/" -o "release-assets/Prism-${TAG}-source.zip" HEAD
           ls -lh release-assets/
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SoundID-v2.5.0-arm64-release
-          path: release-assets/SoundID-v2.5.0-arm64.apk
+          name: Prism-v3.0.0-arm64-release
+          path: release-assets/Prism-v3.0.0-arm64.apk
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v2.5.0"
+          TAG="v3.0.0"
           cat <<'EOF' > /tmp/release-notes.md
-          SoundID v2.5.0 — **Hardware MediaCodec Decoder, Fixed FFmpeg & YouTube-Only Music ID**
+          **Prism v3.0.0** (formerly SoundID) — **Video Saver · Song Finder**
 
-          ### Root Cause Found & Fixed (Universal Video Downloader untouched!)
-          - **Fixed `"Could not decode the video's audio stream."`**:
-            - In `youtubedl-android`, `libffmpeg.so` depends on shared libraries unzipped inside `noBackupFilesDir/youtubedl-android/packages/ffmpeg/usr/lib` and `python/usr/lib` — passing only `nativeLibraryDir` in `LD_LIBRARY_PATH` caused FFmpeg to crash immediately on every video!
-            - **Decoder 1 (new primary):** Added `NativeAudioDecoder.kt` using Android's built-in hardware-accelerated **`MediaExtractor` + `MediaCodec`** (handles M4A/MP4/WebM/Opus/MP3 with stereo preservation and linear resampling to 16 kHz — zero native binary risk, ~10× faster!).
-            - **Decoder 2 (fixed fallback):** Fixed `libffmpeg.so`'s `LD_LIBRARY_PATH` to match `YoutubeDL.kt` verbatim and now prints real `stderr` errors if FFmpeg ever fails.
-          - **Fixed HTTP 200 vs 206 Range download bug + added magic-byte validation** in `YouTubeAudioFetcher.kt` so downloaded audio containers are guaranteed clean before decoding.
-          - **Better background song detection:**
-            - Up to **24 sliding 10-second windows** across the whole video.
-            - Upgraded from peak normalization to **`tanh` RMS normalization** so loud gunshots/shouts don't crush quiet background music!
-            - Keeps `L − R` vocal cancellation, live streaming song cards, and iTunes/Deezer HD cover art.
-          - **YouTube-Only Music ID:** Removed Instagram from the Music ID section (universal video downloader still supports all sites including Instagram).
+          ### What's New
+          - **New Aesthetic Name — `Prism`**: Renamed from SoundID across the app icon label, header, share sheet tips, and crash reports (same `applicationId`, so installing updates cleanly over SoundID without losing your theme or settings!).
+          - **Full Start–End Timeline Pills (`00:29–01:27`)**: Song cards now show the full detected timeline range right on the album cover — tapping the pill jumps straight to the **exact starting second** in YouTube / YouTube Morphe (`https://youtu.be/<id>?t=<sec>`).
+          - **Clean Deduplicated Song List**: Repeated hits of the same background song across a video (e.g. `Bando` playing through multiple segments) now merge cleanly into a **single card** showing the full `start–end` timeline instead of spamming duplicate cards.
+          - **Fixed Shazam `HTTP 429` Rate Limit**: Switched to gentle sequential pacing (`Semaphore(1)` + `380ms` gap + smart backoff retry once on `429`) and capped at 14 well-spaced windows so back-to-back scans stay smooth.
+          - **Fixed FFmpeg `I/O error` on HLS Streams**: Added `SSL_CERT_FILE` (`packages/python/usr/etc/tls/cert.pem`), Chrome `User-Agent`, and reconnect flags when streaming HTTPS/HLS fallback URLs into `libffmpeg.so`.
+          - **UI Polish**: Extra bottom scroll clearance above the floating liquid-glass nav bar so bottom cards scroll completely into view.
 
           ### Assets
-          - **SoundID-v2.5.0-arm64.apk** — Installable Android APK (`arm64-v8a`, Android 8.0+)
-          - **SoundID-v2.5.0-source.zip** — Complete open-source archive
+          - **Prism-v3.0.0-arm64.apk** — Installable Android APK (`arm64-v8a`, Android 8.0+)
+          - **Prism-v3.0.0-source.zip** — Complete open-source archive
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
             gh release edit "$TAG" --notes-file /tmp/release-notes.md
           else
-            gh release create "$TAG" release-assets/* --title "SoundID v2.5.0 — Hardware MediaCodec Music ID" --notes-file /tmp/release-notes.md --latest
+            gh release create "$TAG" release-assets/* --title "Prism v3.0.0 — Timeline Ranges, Dedupe & Polish" --notes-file /tmp/release-notes.md --latest
           fi
