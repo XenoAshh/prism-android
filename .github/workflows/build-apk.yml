@@ -27,7 +27,7 @@ jobs:
 
       - name: Prepare Release Assets (APK + Open Source archive)
         run: |
-          TAG="v3.0.0"
+          TAG="v3.1.0"
           mkdir -p release-assets
           cp app/build/outputs/apk/release/*.apk "release-assets/Prism-${TAG}-arm64.apk"
           git archive --format=zip --prefix="prism-android-${TAG}/" -o "release-assets/Prism-${TAG}-source.zip" HEAD
@@ -36,32 +36,33 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Prism-v3.0.0-arm64-release
-          path: release-assets/Prism-v3.0.0-arm64.apk
+          name: Prism-v3.1.0-arm64-release
+          path: release-assets/Prism-v3.1.0-arm64.apk
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v3.0.0"
+          TAG="v3.1.0"
           cat <<'EOF' > /tmp/release-notes.md
-          **Prism v3.0.0** (formerly SoundID) — **Video Saver · Song Finder**
+          **Prism v3.1.0** — **Low-RAM, Anti-429 Smart Scanner (Zero API Keys)**
 
           ### What's New
-          - **New Aesthetic Name — `Prism`**: Renamed from SoundID across the app icon label, header, share sheet tips, and crash reports (same `applicationId`, so installing updates cleanly over SoundID without losing your theme or settings!).
-          - **Full Start–End Timeline Pills (`00:29–01:27`)**: Song cards now show the full detected timeline range right on the album cover — tapping the pill jumps straight to the **exact starting second** in YouTube / YouTube Morphe (`https://youtu.be/<id>?t=<sec>`).
-          - **Clean Deduplicated Song List**: Repeated hits of the same background song across a video (e.g. `Bando` playing through multiple segments) now merge cleanly into a **single card** showing the full `start–end` timeline instead of spamming duplicate cards.
-          - **Fixed Shazam `HTTP 429` Rate Limit**: Switched to gentle sequential pacing (`Semaphore(1)` + `380ms` gap + smart backoff retry once on `429`) and capped at 14 well-spaced windows so back-to-back scans stay smooth.
-          - **Fixed FFmpeg `I/O error` on HLS Streams**: Added `SSL_CERT_FILE` (`packages/python/usr/etc/tls/cert.pem`), Chrome `User-Agent`, and reconnect flags when streaming HTTPS/HLS fallback URLs into `libffmpeg.so`.
-          - **UI Polish**: Extra bottom scroll clearance above the floating liquid-glass nav bar so bottom cards scroll completely into view.
+          - **Ultra-Low RAM Sequential Scanner**: Reads and analyzes **only one 10-second audio slice (~2 MB) at a time** from disk instead of preloading 14 slices into memory at once — lighter and cooler on your phone!
+          - **Never Skips Quiet Background Songs**: Only skips true digital silence (`RMS < 8 / 32768`), so gentle lo-fi, piano, or quiet background tracks under narration are still scanned.
+          - **Smart Anti-429 Pacing & Multi-Region Recovery**:
+            - Gentle sequential pacing (`1.45s–2.0s` randomized jitter) across 12 evenly-spaced windows.
+            - Automatic **8s → 12s backoff retry** rotating across Shazam `en/US`, `en/IN`, and `en/GB` endpoints if a request hits `HTTP 429`.
+            - Shows a clear cooldown status message while retrying and keeps every song already matched instead of throwing away the scan.
+          - **Clean Prism Branding**: Repository renamed to `XenoAshh/prism-android`, updated README, Gradle project name, and comments.
 
           ### Assets
-          - **Prism-v3.0.0-arm64.apk** — Installable Android APK (`arm64-v8a`, Android 8.0+)
-          - **Prism-v3.0.0-source.zip** — Complete open-source archive
+          - **Prism-v3.1.0-arm64.apk** — Installable Android APK (`arm64-v8a`, Android 8.0+)
+          - **Prism-v3.1.0-source.zip** — Complete open-source archive
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
             gh release edit "$TAG" --notes-file /tmp/release-notes.md
           else
-            gh release create "$TAG" release-assets/* --title "Prism v3.0.0 — Timeline Ranges, Dedupe & Polish" --notes-file /tmp/release-notes.md --latest
+            gh release create "$TAG" release-assets/* --title "Prism v3.1.0 — Low-RAM Anti-429 Scanner" --notes-file /tmp/release-notes.md --latest
           fi
