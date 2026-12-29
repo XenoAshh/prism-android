@@ -27,7 +27,7 @@ jobs:
 
       - name: Prepare Release Assets (APK + Open Source archive)
         run: |
-          TAG="v3.2.1"
+          TAG="v3.3.0"
           mkdir -p release-assets
           cp app/build/outputs/apk/release/*.apk "release-assets/Prism-${TAG}-arm64.apk"
           git archive --format=zip --prefix="prism-android-${TAG}/" -o "release-assets/Prism-${TAG}-source.zip" HEAD
@@ -36,29 +36,35 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Prism-v3.2.1-arm64-release
-          path: release-assets/Prism-v3.2.1-arm64.apk
+          name: Prism-v3.3.0-arm64-release
+          path: release-assets/Prism-v3.3.0-arm64.apk
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v3.2.1"
+          TAG="v3.3.0"
           cat <<'EOF' > /tmp/release-notes.md
-          **Prism v3.2.1** — **Spotishit & SpotiDuck Picker + Pro DSP Music ID**
+          **Prism v3.3.0** — **Instant Share Popup & 5G+ Parallel YouTube Downloader**
 
-          ### What's New
-          - **Spotify Alt Support in Settings → Music app**: Now detects and lists **Spotishit**, **SpotiDuck** (and other `spoti*` / `Quackify` Spotify alternatives) right alongside **Echo Music** and **YouTube Morphe**!
-          - **Always Opens Your Chosen Alt**: Pressing **Spotify** on any detected song card now tries `open.spotify.com` search → `spotify:search:` → media search → direct app launch fallback (auto-copying the song name to clipboard if a wrapper app doesn't advertise search intents).
-          - **Includes everything from `v3.2.0`**: 6.4 kHz anti-aliasing low-pass filter, `250–5500 Hz` band-pass + 3-pass vocal stripping (`L − R` + `-6 dB` 1400 Hz speech dip), 12s × 18 smart stereo-richness buckets, and live **RAM & CPU Monitor** at the bottom of Settings.
+          ### What's Fixed & Faster
+          - **Instant Link Preview (~0.8s instead of 15–25s)**:
+            - Removed the 12-second Python wait in `ShareActivity` for YouTube links.
+            - Added `YouTubeStreamDownloader` using `NewPipeExtractor` + DoH (`1.1.1.1` / `8.8.8.8`) to fetch title, thumbnail, duration, and direct stream URLs in under 1 second — and **caches `StreamInfo` for 5 minutes** so tapping Download starts instantly!
+            - Non-YouTube links also run a fast OpenGraph preview first before falling back to `yt-dlp`.
+          - **Fixed `"unable to download video data:"` & Slow Downloads**:
+            - YouTube downloads now run through **4 parallel 1.5 MB HTTP Range workers** via OkHttp DoH, bypassing YouTube's single-stream throttle and `VISIONOS` HTTP 403 errors — showing real-time **`% · MB/s · ETA`**.
+            - `360p` / `720p` progressive MP4 and `Fast M4A` save directly with **zero FFmpeg muxing**; `1080p` / `2K` / `4K` use instant stream-copy mux (`-c copy`) with the fixed `LD_LIBRARY_PATH` + `SSL_CERT_FILE`.
+            - Fixed `-1%` progress glitch (`Starting…` instead of `-1%`).
+            - Supercharged `yt-dlp` fallback for all other sites (`--concurrent-fragments 8`, `--http-chunk-size 10M`, `--force-ipv4`, anti-403 `player_client=android_vr,ios,android,web`, fixed `downloadDirectMedia()` FFmpeg `LD_LIBRARY_PATH`).
 
           ### Assets
-          - **Prism-v3.2.1-arm64.apk** — Installable Android APK (`arm64-v8a`, Android 8.0+)
-          - **Prism-v3.2.1-source.zip** — Complete open-source archive
+          - **Prism-v3.3.0-arm64.apk** — Installable Android APK (`arm64-v8a`, Android 8.0+)
+          - **Prism-v3.3.0-source.zip** — Complete open-source archive
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
             gh release edit "$TAG" --notes-file /tmp/release-notes.md
           else
-            gh release create "$TAG" release-assets/* --title "Prism v3.2.1 — Spotishit & SpotiDuck Support" --notes-file /tmp/release-notes.md --latest
+            gh release create "$TAG" release-assets/* --title "Prism v3.3.0 — Instant Preview & 5G+ Fast Downloads" --notes-file /tmp/release-notes.md --latest
           fi

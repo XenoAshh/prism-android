@@ -68,8 +68,11 @@ class ShareActivity : ComponentActivity() {
             var error by remember { mutableStateOf<String?>(null) }
 
             LaunchedEffect(url) {
-                withTimeoutOrNull(12_000L) {
-                    app.engineReady.first { it }
+                // YouTube & direct OpenGraph sites don't need Python/yt-dlp startup — load INSTANTLY!
+                if (!UrlHelper.isYouTubeUrl(url)) {
+                    withTimeoutOrNull(2_500L) {
+                        app.engineReady.first { it }
+                    }
                 }
                 runCatching { DownloadEngine.fetchPreview(url) }
                     .onSuccess { preview = it }

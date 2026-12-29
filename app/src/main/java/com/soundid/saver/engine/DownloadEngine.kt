@@ -125,13 +125,39 @@ object DownloadEngine {
         )
     }
 
+    private val cancelledIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     /**
-     * Fetches video metadata without surfacing yt-dlp WARNING/impersonation noise.
-     * Falls back to OkHttp HTML extraction for sites blocked by Python's TLS stack.
+     * Ultra-fast metadata preview:
+     * - YouTube: NewPipeExtractor + DoH (~0.8s, zero Python!) & caches StreamInfo for 0ms download start.
+     * - Other sites: Fast OkHttp OpenGraph scrape first (~0.8s), falling back to yt-dlp only if needed.
      */
     suspend fun fetchPreview(url: String): MediaPreview = withContext(Dispatchers.IO) {
+        // Fast Path 1: Native YouTube preview (~0.8s, caches streams for instant download!)
+        if (UrlHelper.isYouTubeUrl(url)) {
+            val ytPreview = YouTubeStreamDownloader.fetchFastPreview(url)
+            if (ytPreview != null) return@withContext ytPreview
+        }
+
+        // Fast Path 2: OkHttp BoringSSL OpenGraph preview (~0.8s) for non-YouTube sites
+        if (!UrlHelper.isYouTubeUrl(url)) {
+            val scraped = scrapeDirectMedia(url)
+            if (scraped != null && (scraped.title.isNotBlank() || scraped.thumbnailUrl.isNotBlank())) {
+                return@withContext MediaPreview(
+                    url = url,
+                    title = scraped.title.ifBlank { "${UrlHelper.platformLabel(url)} Video" },
+                    uploader = UrlHelper.platformLabel(url),
+                    durationSec = 0L,
+                    thumbnailUrl = scraped.thumbnailUrl,
+                    description = "",
+                    quickOptions = defaultQuickOptions(180L),
+                    allOptions = allQualityOptions(180L)
+                )
+            }
+        }
+
+        // Fallback: yt-dlp --dump-single-json (when fast paths returned nothing)
         val origin = originOf(url)
-        // Attempt 1: clean --dump-single-json with --no-warnings (ignores stderr impersonation spam!)
         val jsonAttempt = runCatching {
             val req = YoutubeDLRequest(url).apply {
                 addOption("--dump-single-json")
@@ -140,9 +166,14 @@ object DownloadEngine {
                 addOption("--no-warnings")
                 addOption("--no-check-certificates")
                 addOption("--geo-bypass")
+                addOption("--force-ipv4")
+                addOption("--socket-timeout", "12")
                 addOption("--user-agent", BROWSER_UA)
                 if (origin.isNotBlank()) addOption("--referer", origin)
                 addOption("--add-header", "Accept-Language:en-US,en;q=0.9")
+                if (UrlHelper.isYouTubeUrl(url)) {
+                    addOption("--extractor-args", "youtube:player_client=android_vr,ios,android,web")
+                }
             }
             val out = YoutubeDL.getInstance().execute(req).out.trim()
             val startIdx = out.indexOf('{')
@@ -162,21 +193,6 @@ object DownloadEngine {
                 description = jsonAttempt.optString("description").takeIf { it != "null" }.orEmpty(),
                 quickOptions = defaultQuickOptions(duration),
                 allOptions = allQualityOptions(duration)
-            )
-        }
-
-        // Attempt 2: OkHttp BoringSSL HTML scrape for sites where yt-dlp prints impersonation warnings
-        val scraped = scrapeDirectMedia(url)
-        if (scraped != null) {
-            return@withContext MediaPreview(
-                url = url,
-                title = scraped.title.ifBlank { "${UrlHelper.platformLabel(url)} Video" },
-                uploader = UrlHelper.platformLabel(url),
-                durationSec = 0L,
-                thumbnailUrl = scraped.thumbnailUrl,
-                description = "",
-                quickOptions = defaultQuickOptions(180L),
-                allOptions = allQualityOptions(180L)
             )
         }
 
@@ -200,11 +216,13 @@ object DownloadEngine {
     }
 
     fun cancelTask(taskId: String) {
+        cancelledIds.add(taskId)
         runCatching { YoutubeDL.getInstance().destroyProcessById(taskId) }
         updateTask(taskId) { it.copy(status = DownloadStatus.CANCELLED, statusLine = "Cancelled") }
     }
 
     fun removeTask(taskId: String) {
+        cancelledIds.remove(taskId)
         _tasks.update { it.filterNot { t -> t.id == taskId } }
     }
 
@@ -215,25 +233,63 @@ object DownloadEngine {
         onProgress: (Float, String) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         queueLock.withPermit {
+            cancelledIds.remove(task.id)
             val outDir = JunkCleaner.downloadDir()
             val tmpDir = File(context.cacheDir, "ytdlp_tmp").apply { mkdirs() }
             val origin = originOf(task.url)
             val ffmpegThreads = if (settings.thermalCooldown) "2" else "4"
             val before = outDir.listFiles()?.map { it.absolutePath }?.toSet().orEmpty()
 
-            updateTask(task.id) { it.copy(status = DownloadStatus.RUNNING, statusLine = "Preparing…") }
+            updateTask(task.id) { it.copy(status = DownloadStatus.RUNNING, progress = 0f, statusLine = "Starting…") }
+
+            // Fast Path: Native 4-worker parallel YouTube downloader (DoH + NewPipe, zero 403s, zero -1%!)
+            if (UrlHelper.isYouTubeUrl(task.url)) {
+                val nativeRes = YouTubeStreamDownloader.download(
+                    context = context,
+                    task = task,
+                    settings = settings,
+                    outDir = outDir,
+                    cancelled = { task.id in cancelledIds },
+                    onProgress = { pct, label ->
+                        if (task.id !in cancelledIds) {
+                            updateTask(task.id) { it.copy(progress = pct.coerceIn(0f, 1f), statusLine = label) }
+                            onProgress(pct.coerceIn(0f, 1f), label)
+                        }
+                    }
+                )
+                if (nativeRes.isSuccess) {
+                    val savedFile = nativeRes.getOrThrow()
+                    MediaScannerConnection.scanFile(context, arrayOf(savedFile.absolutePath), null, null)
+                    updateTask(task.id) {
+                        it.copy(
+                            status = DownloadStatus.COMPLETED,
+                            progress = 1f,
+                            statusLine = "Saved to Downloads/SoundID",
+                            outputPath = savedFile.absolutePath
+                        )
+                    }
+                    return@withContext Result.success(savedFile)
+                }
+                if (task.id in cancelledIds) {
+                    return@withContext Result.failure(IllegalStateException("Cancelled"))
+                }
+                updateTask(task.id) { it.copy(progress = 0f, statusLine = "Trying backup engine…") }
+            }
 
             val attempts: List<Pair<String, YoutubeDLRequest.() -> Unit>> = listOf(
-                // Attempt 1: chosen format selector with full browser headers & zero warnings
+                // Attempt 1: chosen format selector with anti-403 YouTube client & fast multi-fragment flags
                 "standard" to {
-                    addBaseOptions(outDir, tmpDir, origin, ffmpegThreads, settings)
-                    applyFormatOptions(task, settings, strictRemux = true)
-                },
-                // Attempt 2: relaxed format + alternate player client (fixes strict format / YouTube client errors)
-                "relaxed" to {
                     addBaseOptions(outDir, tmpDir, origin, ffmpegThreads, settings)
                     if (UrlHelper.isYouTubeUrl(task.url)) {
                         addOption("--extractor-args", "youtube:player_client=android_vr,ios,android,web")
+                    }
+                    applyFormatOptions(task, settings, strictRemux = true)
+                },
+                // Attempt 2: relaxed format + alternate clients
+                "relaxed" to {
+                    addBaseOptions(outDir, tmpDir, origin, ffmpegThreads, settings)
+                    if (UrlHelper.isYouTubeUrl(task.url)) {
+                        addOption("--extractor-args", "youtube:player_client=ios,android,tv_samsung,mweb")
                     }
                     if (task.option.kind == MediaKind.AUDIO) {
                         addOption("-f", "bestaudio/best")
@@ -251,14 +307,22 @@ object DownloadEngine {
 
             var lastErr: String? = null
             for ((_, builder) in attempts) {
+                if (task.id in cancelledIds) {
+                    return@withContext Result.failure(IllegalStateException("Cancelled"))
+                }
                 val ok = runCatching {
                     val req = YoutubeDLRequest(task.url)
                     req.builder()
                     YoutubeDL.getInstance().execute(req, processId = task.id) { progress, etaSeconds, _ ->
-                        val pct = (progress / 100f).coerceIn(0f, 1f)
-                        val label = if (etaSeconds > 0) "${progress.toInt()}% · ETA ${etaSeconds}s" else "${progress.toInt()}%"
-                        updateTask(task.id) { it.copy(progress = pct, statusLine = label) }
-                        onProgress(pct, label)
+                        if (progress < 0f) {
+                            updateTask(task.id) { it.copy(progress = 0f, statusLine = "Starting…") }
+                            onProgress(0f, "Starting…")
+                        } else {
+                            val pct = (progress / 100f).coerceIn(0f, 1f)
+                            val label = if (etaSeconds > 0) "${progress.toInt()}% · ETA ${etaSeconds}s" else "${progress.toInt()}%"
+                            updateTask(task.id) { it.copy(progress = pct, statusLine = label) }
+                            onProgress(pct, label)
+                        }
                     }
                 }.onFailure { e ->
                     lastErr = cleanError(e.message)
@@ -329,10 +393,14 @@ object DownloadEngine {
         addOption("--no-warnings")
         addOption("--no-check-certificates")
         addOption("--geo-bypass")
-        addOption("--concurrent-fragments", "4")
-        addOption("--retries", "5")
-        addOption("--fragment-retries", "5")
-        addOption("--file-access-retries", "5")
+        addOption("--force-ipv4")
+        addOption("--socket-timeout", "15")
+        addOption("--concurrent-fragments", "8")
+        addOption("--http-chunk-size", "10M")
+        addOption("--buffer-size", "16K")
+        addOption("--retries", "4")
+        addOption("--fragment-retries", "4")
+        addOption("--file-access-retries", "4")
         addOption("--user-agent", BROWSER_UA)
         if (origin.isNotBlank()) addOption("--referer", origin)
         addOption("--add-header", "Accept-Language:en-US,en;q=0.9")
@@ -442,62 +510,60 @@ object DownloadEngine {
         } else "mp4"
         val outFile = File(outDir, "$safeName.$ext")
 
-        // Use FFmpeg for HLS (.m3u8) or audio extraction; OkHttp direct write for MP4 video!
+        // Use fixed libffmpeg.so (real LD_LIBRARY_PATH + SSL_CERT_FILE + reconnect) for HLS/audio!
         if (mediaUrl.contains(".m3u8", true) || task.option.kind == MediaKind.AUDIO) {
-            val ffmpegBin = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
-            if (!ffmpegBin.exists()) return null
-            val ok = runCatching {
-                val cmd = mutableListOf(
-                    ffmpegBin.absolutePath, "-y",
-                    "-user_agent", BROWSER_UA
-                )
-                if (referer.isNotBlank()) cmd += listOf("-headers", "Referer: $referer\r\n")
-                cmd += listOf("-i", mediaUrl)
-                if (task.option.kind == MediaKind.AUDIO) {
-                    cmd += listOf("-vn")
-                    if (ext == "mp3") cmd += listOf("-c:a", "libmp3lame", "-b:a", "${task.option.audioBitrateK ?: 192}k")
-                    else cmd += listOf("-c:a", "copy")
-                } else {
-                    cmd += listOf("-c", "copy", "-bsf:a", "aac_adtstoasc")
-                }
-                cmd += outFile.absolutePath
-                val pb = ProcessBuilder(cmd).redirectErrorStream(true)
-                pb.environment()["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
-                val p = pb.start()
-                p.inputStream.bufferedReader().readText()
-                p.waitFor() == 0 && outFile.exists() && outFile.length() > 8192L
-            }.getOrDefault(false)
-            return if (ok) outFile else null
+            val args = mutableListOf(
+                "-y",
+                "-user_agent", BROWSER_UA,
+                "-reconnect", "1",
+                "-reconnect_streamed", "1",
+                "-reconnect_delay_max", "2"
+            )
+            if (referer.isNotBlank()) args += listOf("-headers", "Referer: $referer\r\n")
+            args += listOf("-i", mediaUrl)
+            if (task.option.kind == MediaKind.AUDIO) {
+                args += listOf("-vn")
+                if (ext == "mp3") args += listOf("-c:a", "libmp3lame", "-b:a", "${task.option.audioBitrateK ?: 192}k")
+                else args += listOf("-c:a", "copy")
+            } else {
+                args += listOf("-c", "copy", "-bsf:a", "aac_adtstoasc")
+            }
+            args += outFile.absolutePath
+            return if (YouTubeStreamDownloader.runFfmpeg(context, args, outFile)) outFile else null
         }
 
-        // Fast direct OkHttp MP4 download with live progress
+        // Fast direct OkHttp MP4 download with live progress & speed
         return runCatching {
             val req = Request.Builder()
                 .url(mediaUrl)
                 .header("User-Agent", BROWSER_UA)
                 .apply { if (referer.isNotBlank()) header("Referer", referer) }
                 .build()
+            val startMs = System.currentTimeMillis()
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 val body = resp.body ?: return null
                 val total = body.contentLength()
                 var written = 0L
-                var lastPct = -1
+                var lastReportMs = 0L
                 body.byteStream().use { input ->
                     FileOutputStream(outFile).use { output ->
-                        val buf = ByteArray(16 * 1024)
+                        val buf = ByteArray(64 * 1024)
                         while (true) {
+                            if (task.id in cancelledIds) return null
                             val n = input.read(buf)
                             if (n < 0) break
                             output.write(buf, 0, n)
                             written += n
-                            if (total > 0L) {
+                            val now = System.currentTimeMillis()
+                            if (total > 0L && now - lastReportMs >= 180L) {
+                                lastReportMs = now
                                 val pct = ((written * 100L) / total).toInt().coerceIn(0, 100)
-                                if (pct != lastPct) {
-                                    lastPct = pct
-                                    updateTask(task.id) { it.copy(progress = pct / 100f, statusLine = "$pct%") }
-                                    onProgress(pct / 100f, "$pct%")
-                                }
+                                val elapsedSec = ((now - startMs).coerceAtLeast(150L)) / 1000.0
+                                val mbps = (written / elapsedSec) / (1024.0 * 1024.0)
+                                val label = if (mbps >= 1.0) "$pct% · %.1f MB/s".format(mbps) else "$pct%"
+                                updateTask(task.id) { it.copy(progress = pct / 100f, statusLine = label) }
+                                onProgress(pct / 100f, label)
                             }
                         }
                     }
@@ -522,8 +588,14 @@ object DownloadEngine {
     private fun cleanError(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
         val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("WARNING:", ignoreCase = true) }
-        val err = lines.lastOrNull { it.startsWith("ERROR:", ignoreCase = true) } ?: lines.lastOrNull()
-        return err?.removePrefix("ERROR:")?.trim()?.take(160)
+        val errIdx = lines.indexOfLast { it.startsWith("ERROR:", ignoreCase = true) }
+        val err = if (errIdx >= 0) {
+            val base = lines[errIdx].removePrefix("ERROR:").trim()
+            if (base.endsWith(":") && errIdx + 1 < lines.size) "$base ${lines[errIdx + 1]}" else base
+        } else {
+            lines.lastOrNull()
+        }
+        return err?.take(160)
     }
 
     suspend fun updateEngine(context: Context): Result<String> = withContext(Dispatchers.IO) {

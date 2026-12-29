@@ -39,7 +39,7 @@ object YouTubeAudioFetcher {
         Pattern.compile("^[A-Za-z0-9_-]{11}$")
     )
 
-    private const val WEB_UA =
+    internal const val WEB_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0"
 
     private data class InnerTubeClient(
@@ -154,7 +154,7 @@ object YouTubeAudioFetcher {
         }
     }
 
-    private val client = OkHttpClient.Builder()
+    internal val client = OkHttpClient.Builder()
         .dns(resilientDns)
         .followRedirects(true)
         .followSslRedirects(true)
@@ -165,7 +165,7 @@ object YouTubeAudioFetcher {
     @Volatile
     private var newPipeInitialized = false
 
-    private fun ensureNewPipe() {
+    internal fun ensureNewPipe() {
         if (newPipeInitialized) return
         synchronized(this) {
             if (newPipeInitialized) return
