@@ -8,8 +8,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
-    <!-- Android 11–15 package visibility so we can detect Spotify & Spotify-alternative apps (Echo Music, Spotishit, YT Music, etc.) -->
+    <!-- Android 11–15 package visibility so we can detect Echo Music, YouTube Morphe, Spotishit, SpotiDuck & Spotify alts -->
     <queries>
         <intent>
             <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
