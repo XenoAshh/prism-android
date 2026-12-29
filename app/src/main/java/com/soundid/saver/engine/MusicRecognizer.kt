@@ -31,21 +31,28 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import java.util.regex.Pattern
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sqrt
+import kotlin.math.tanh
 
 /**
- * Fast Online Zero-Key Music Recognition Engine (YouTube & Instagram only).
+ * YouTube-Only Zero-Key Background Music Recognition Engine (v2.5.0).
  *
- * Key upgrades in v2.2.0:
- * 1. Single yt-dlp call downloads compact low-bitrate audio + writes .info.json simultaneously (~3x faster).
- *    Automatically retries with alternate YouTube player clients if the first call fails.
- * 2. Single FFmpeg decode to 16 kHz stereo PCM (uses full CPU speed for recognition, no 40x process spawns).
- * 3. In-memory Kotlin Mid/Side vocal suppression (L - R cancels center-panned commentary/voiceover!)
- *    plus high-pass rumble cut and peak normalization so quiet background music clears Shazam's peak floor.
- * 4. Parallel Shazam constellation matching (ShazamSignature.kt, GPL-3.0 SongRec port) with live streaming
- *    results via onTracksUpdate, exact 32-bit int timestamp matching SongRec/TubeFy, and honest HTTP error reporting.
+ * Audio fetch pipeline (no API keys):
+ * 1. NewPipeExtractor v0.27.1 (Rhino JS solves signature/n-param) + OkHttp DoH (1.1.1.1/8.8.8.8)
+ * 2. Direct InnerTube clients (ANDROID_VR -> IOS -> ANDROID -> VISIONOS)
+ * 3. HLS manifest streaming fallback (manifest.googlevideo.com/...m3u8)
+ * 4. yt-dlp fallback (android,tv_samsung,mweb)
+ *
+ * Audio decode pipeline:
+ * 1. NativeAudioDecoder (pure Android SDK MediaExtractor + MediaCodec hardware decoder — ZERO LD_LIBRARY_PATH issues!)
+ * 2. Fixed libffmpeg.so fallback with REAL youtubedl-android LD_LIBRARY_PATH (python/usr/lib:ffmpeg/usr/lib:aria2c/usr/lib:nativeLibraryDir)
+ *
+ * Recognition pipeline:
+ * - Up to 24 sliding 10-second windows across the video
+ * - Mid/Side (L - R) vocal cancellation + 180 Hz rumble filter + tanh RMS normalization (beats loud gunshots & voiceovers!)
+ * - Live-tested Shazam constellation fingerprinting (ShazamSignature.kt, GPL-3.0 SongRec port)
+ * - Live streaming results + iTunes / Deezer HD album cover enrichment
  */
 object MusicRecognizer {
 
@@ -84,41 +91,40 @@ object MusicRecognizer {
         onStatus: (String, Float) -> Unit,
         onTracksUpdate: (List<DetectedTrack>) -> Unit = {}
     ): Result<List<DetectedTrack>> = withContext(Dispatchers.IO) {
-        if (!UrlHelper.isSupportedForMusicId(url)) {
+        if (!UrlHelper.isYouTubeUrl(url)) {
             return@withContext Result.failure(
-                IllegalArgumentException("Music ID supports YouTube and Instagram links only.")
+                IllegalArgumentException("Music ID supports YouTube links only.")
             )
         }
 
         val scratchDir = File(context.cacheDir, "music_scan_${System.currentTimeMillis()}").apply { mkdirs() }
         try {
-            onStatus("Downloading audio…", 0.10f)
+            onStatus("Fetching YouTube audio…", 0.08f)
             var downloaded: File? = null
             var hlsUrl: String? = null
             var duration = 0L
-            var dlError: String? = null
+            var fetchError: String? = null
             val metaTracks = mutableListOf<DetectedTrack>()
 
-            if (UrlHelper.isYouTubeUrl(url)) {
-                val nativeRes = YouTubeAudioFetcher.fetchAudio(url, scratchDir)
-                downloaded = nativeRes.audioFile
-                hlsUrl = nativeRes.hlsUrl
-                duration = nativeRes.durationSec
-                dlError = nativeRes.error
-                if (nativeRes.description.isNotBlank()) {
-                    metaTracks.addAll(parseStrictMusicDescription(nativeRes.description, duration, url))
-                }
+            val nativeRes = YouTubeAudioFetcher.fetchAudio(url, scratchDir)
+            downloaded = nativeRes.audioFile
+            hlsUrl = nativeRes.hlsUrl
+            duration = nativeRes.durationSec
+            fetchError = nativeRes.error
+            if (nativeRes.description.isNotBlank()) {
+                metaTracks.addAll(parseStrictMusicDescription(nativeRes.description, duration, url))
             }
 
             if (downloaded == null && hlsUrl.isNullOrBlank()) {
+                onStatus("Retrying audio fetch…", 0.14f)
                 val audioOutTemplate = File(scratchDir, "audio.%(ext)s").absolutePath
                 val ytDlpRes = downloadAudioWithMetadata(url, scratchDir, audioOutTemplate)
                 downloaded = ytDlpRes.audioFile
                 val infoJson = ytDlpRes.infoJson
                 val ytErr = ytDlpRes.error
-                dlError = when {
-                    dlError != null && (ytErr == null || "DNS" in ytErr) -> dlError
-                    else -> ytErr ?: dlError
+                fetchError = when {
+                    fetchError != null && (ytErr == null || "DNS" in ytErr) -> fetchError
+                    else -> ytErr ?: fetchError
                 }
 
                 if (infoJson != null && infoJson.exists()) {
@@ -154,91 +160,115 @@ object MusicRecognizer {
                 onTracksUpdate(enrichArtwork(metaTracks))
             }
 
-            val inputSpec = downloaded?.absolutePath ?: hlsUrl
-            if (inputSpec.isNullOrBlank()) {
+            if (downloaded == null && hlsUrl.isNullOrBlank()) {
                 return@withContext if (metaTracks.isNotEmpty()) {
                     Result.success(enrichArtwork(metaTracks))
                 } else {
-                    val reason = dlError?.takeIf { it.isNotBlank() }
-                        ?: "Could not fetch audio from this link. Check your internet or tap Settings → Update downloader."
+                    val reason = fetchError?.takeIf { it.isNotBlank() }
+                        ?: "Could not fetch audio from this YouTube link. Please try again."
                     Result.failure(IllegalStateException(reason))
                 }
             }
 
-            val ffmpegBin = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
-            if (!ffmpegBin.exists()) {
-                return@withContext if (metaTracks.isNotEmpty()) {
-                    Result.success(enrichArtwork(metaTracks))
-                } else {
-                    Result.failure(IllegalStateException("Audio decoder not ready yet. Please reopen the app and try again."))
-                }
-            }
-
-            onStatus("Decoding audio…", 0.24f)
+            onStatus("Decoding audio…", 0.22f)
             val pcmFile = File(scratchDir, "decoded_stereo.pcm")
-            var decodeInfo = decodeFullAudioStereo(
-                ffmpegBin = ffmpegBin,
-                libDir = context.applicationInfo.nativeLibraryDir,
-                inputSpec = inputSpec,
-                outputPcm = pcmFile,
-                maxSec = MAX_SCAN_SEC
-            )
+            var decodeOk = false
+            var channels = 2
+            var decodeError: String? = null
 
-            // If direct file failed decode and we have an HLS manifest URL, try streaming HLS directly
-            if ((!decodeInfo.ok || !pcmFile.exists() || pcmFile.length() < SAMPLE_RATE * 4L) &&
-                downloaded != null && !hlsUrl.isNullOrBlank()
-            ) {
-                decodeInfo = decodeFullAudioStereo(
-                    ffmpegBin = ffmpegBin,
-                    libDir = context.applicationInfo.nativeLibraryDir,
-                    inputSpec = hlsUrl,
+            // Decoder 1: Pure Android SDK MediaExtractor + MediaCodec (hardware-accelerated, zero LD_LIBRARY_PATH issues!)
+            if (downloaded != null) {
+                val nativeDec = NativeAudioDecoder.decodeToPcm(
+                    inputFile = downloaded,
                     outputPcm = pcmFile,
+                    targetSampleRate = SAMPLE_RATE,
                     maxSec = MAX_SCAN_SEC
                 )
-            }
-
-            // If HLS URL decode failed and we skipped yt-dlp earlier, give yt-dlp one last try
-            if ((!decodeInfo.ok || !pcmFile.exists() || pcmFile.length() < SAMPLE_RATE * 4L) && downloaded == null) {
-                val audioOutTemplate = File(scratchDir, "audio_fb.%(ext)s").absolutePath
-                val ytDlpRes = downloadAudioWithMetadata(url, scratchDir, audioOutTemplate)
-                if (ytDlpRes.audioFile != null) {
-                    decodeInfo = decodeFullAudioStereo(
-                        ffmpegBin = ffmpegBin,
-                        libDir = context.applicationInfo.nativeLibraryDir,
-                        inputSpec = ytDlpRes.audioFile.absolutePath,
-                        outputPcm = pcmFile,
-                        maxSec = MAX_SCAN_SEC
-                    )
-                } else if (!ytDlpRes.error.isNullOrBlank()) {
-                    dlError = ytDlpRes.error
+                if (nativeDec.ok && pcmFile.exists() && pcmFile.length() >= SAMPLE_RATE * 4L) {
+                    decodeOk = true
+                    channels = nativeDec.channels
+                } else {
+                    decodeError = nativeDec.error
+                    pcmFile.delete()
                 }
             }
 
-            if (!decodeInfo.ok || !pcmFile.exists() || pcmFile.length() < SAMPLE_RATE * 4L) {
+            // Decoder 2: Fixed libffmpeg.so with REAL youtubedl-android LD_LIBRARY_PATH (handles HLS & exotic codecs!)
+            if (!decodeOk) {
+                val ffInput = downloaded?.absolutePath ?: hlsUrl
+                if (!ffInput.isNullOrBlank()) {
+                    val ffRes = decodeWithFfmpeg(context, ffInput, pcmFile, MAX_SCAN_SEC)
+                    if (ffRes.ok && pcmFile.exists() && pcmFile.length() >= SAMPLE_RATE * 4L) {
+                        decodeOk = true
+                        channels = ffRes.channels
+                    } else {
+                        decodeError = ffRes.error ?: decodeError
+                        pcmFile.delete()
+                    }
+                }
+            }
+
+            // Decoder 3: If local file failed both decoders and we have HLS manifest URL, try streaming HLS via FFmpeg
+            if (!decodeOk && downloaded != null && !hlsUrl.isNullOrBlank()) {
+                val ffRes = decodeWithFfmpeg(context, hlsUrl, pcmFile, MAX_SCAN_SEC)
+                if (ffRes.ok && pcmFile.exists() && pcmFile.length() >= SAMPLE_RATE * 4L) {
+                    decodeOk = true
+                    channels = ffRes.channels
+                } else {
+                    decodeError = ffRes.error ?: decodeError
+                    pcmFile.delete()
+                }
+            }
+
+            // Final fallback: yt-dlp -> NativeAudioDecoder -> FFmpeg
+            if (!decodeOk) {
+                val fbTemplate = File(scratchDir, "audio_fb.%(ext)s").absolutePath
+                val ytFb = downloadAudioWithMetadata(url, scratchDir, fbTemplate)
+                if (ytFb.audioFile != null) {
+                    val nd = NativeAudioDecoder.decodeToPcm(ytFb.audioFile, pcmFile, SAMPLE_RATE, MAX_SCAN_SEC)
+                    if (nd.ok && pcmFile.exists() && pcmFile.length() >= SAMPLE_RATE * 4L) {
+                        decodeOk = true
+                        channels = nd.channels
+                    } else {
+                        val ff = decodeWithFfmpeg(context, ytFb.audioFile.absolutePath, pcmFile, MAX_SCAN_SEC)
+                        if (ff.ok && pcmFile.exists() && pcmFile.length() >= SAMPLE_RATE * 4L) {
+                            decodeOk = true
+                            channels = ff.channels
+                        } else {
+                            decodeError = ff.error ?: nd.error ?: decodeError
+                        }
+                    }
+                } else if (!ytFb.error.isNullOrBlank() && decodeError == null) {
+                    decodeError = ytFb.error
+                }
+            }
+
+            if (!decodeOk || !pcmFile.exists() || pcmFile.length() < SAMPLE_RATE * 4L) {
                 return@withContext if (metaTracks.isNotEmpty()) {
                     Result.success(enrichArtwork(metaTracks))
                 } else {
-                    Result.failure(IllegalStateException(dlError ?: "Could not decode the video's audio stream."))
+                    val msg = decodeError?.takeIf { it.isNotBlank() }
+                        ?: "Could not decode the video's audio stream."
+                    Result.failure(IllegalStateException("Decode error: $msg"))
                 }
             }
 
-            val channels = decodeInfo.channels
             val bytesPerSec = SAMPLE_RATE * channels * 2L
             val decodedSec = (pcmFile.length() / bytesPerSec).coerceAtLeast(1L)
             val effectiveDur = if (duration > 0L) minOf(duration, decodedSec) else decodedSec
 
-            // Choose smart sliding windows across the video (faster coverage, max 16 windows)
+            // Thorough sliding-window coverage across the whole video (up to 24 windows of 10s!)
             val windowSec = 10L
             val stepSec = when {
-                effectiveDur <= 45L -> 10L
-                effectiveDur <= 120L -> 14L
-                effectiveDur <= 240L -> 18L
-                effectiveDur <= 420L -> 24L
-                else -> 32L
+                effectiveDur <= 60L -> 10L
+                effectiveDur <= 180L -> 12L
+                effectiveDur <= 360L -> 16L
+                effectiveDur <= 540L -> 22L
+                else -> 26L
             }
             val starts = mutableListOf<Long>()
             var pos = 0L
-            while (pos < effectiveDur && starts.size < 16) {
+            while (pos < effectiveDur && starts.size < 24) {
                 starts.add(pos)
                 pos += stepSec
             }
@@ -250,38 +280,35 @@ object MusicRecognizer {
             val httpSuccessCount = AtomicInteger(0)
             val rateLimitedCount = AtomicInteger(0)
             val lastErrorMsg = AtomicReference<String?>(null)
-            val apiGate = Semaphore(2) // 2 parallel calls = fast without tripping Shazam 429
+            val apiGate = Semaphore(2)
 
-            onStatus("Scanning ${starts.size} spots for songs…", 0.30f)
+            onStatus("Scanning ${starts.size} spots for songs…", 0.28f)
 
             coroutineScope {
                 starts.mapIndexed { idx, startSec ->
                     async(Dispatchers.IO) {
                         val endSec = minOf(effectiveDur, startSec + windowSec)
                         val durSec = (endSec - startSec).coerceAtLeast(4L)
-                        val stereoOrMono = readPcmWindow(pcmFile, startSec, durSec, channels) ?: run {
+                        val pcm = readPcmWindow(pcmFile, startSec, durSec, channels) ?: run {
                             completedCount.incrementAndGet()
                             return@async
                         }
 
-                        val mono = extractMono(stereoOrMono, channels)
-                        val side = if (channels >= 2) extractVocalCutSide(stereoOrMono) else null
-                        val monoNorm = normalizeAndFilter(mono, highPass = false)
+                        val mono = extractMono(pcm, channels)
+                        val side = if (channels >= 2) extractVocalCutSide(pcm) else null
+                        val monoNorm = normalizeRms(mono, highPass = false)
                         val sideNorm = side?.let {
                             val sideRms = rms(it)
                             val monoRms = rms(mono).coerceAtLeast(1.0)
-                            if (sideRms > 45.0 && sideRms > monoRms * 0.05) {
-                                normalizeAndFilter(it, highPass = true)
+                            if (sideRms > 30.0 && sideRms > monoRms * 0.04) {
+                                normalizeRms(it, highPass = true)
                             } else null
                         }
 
-                        // Pass 1: if vocal-cut side channel is strong relative to mono (voiceover video!),
-                        // try side FIRST or mono FIRST based on ratio so we match faster.
                         var hit: DetectedTrack? = null
                         apiGate.withPermit {
-                            val firstPass = monoNorm
-                            val res1 = shazamRecognize(firstPass, startSec, endSec, url, idx)
-                            when (res1) {
+                            // Pass 1: normalized mono (catches clean tracks & intros)
+                            when (val res1 = shazamRecognize(monoNorm, startSec, endSec, url, idx)) {
                                 is ShazamResult.Matched -> {
                                     httpSuccessCount.incrementAndGet()
                                     hit = res1.track
@@ -289,15 +316,14 @@ object MusicRecognizer {
                                 is ShazamResult.NoMatch -> httpSuccessCount.incrementAndGet()
                                 is ShazamResult.RateLimited -> {
                                     rateLimitedCount.incrementAndGet()
-                                    lastErrorMsg.compareAndSet(null, "Rate-limited by Shazam (HTTP 429). Wait 30 seconds and try again.")
+                                    lastErrorMsg.compareAndSet(null, "Rate-limited by Shazam (HTTP 429). Wait 30s and retry.")
                                 }
                                 is ShazamResult.Error -> lastErrorMsg.compareAndSet(null, res1.message)
                             }
 
-                            // Pass 2: aggressive vocal-removed stereo-side (L-R) cancels center commentary!
+                            // Pass 2: aggressive vocal-cut stereo-side (L - R) + 180Hz rumble filter + tanh RMS norm
                             if (hit == null && sideNorm != null && rateLimitedCount.get() == 0) {
-                                val res2 = shazamRecognize(sideNorm, startSec, endSec, url, idx)
-                                when (res2) {
+                                when (val res2 = shazamRecognize(sideNorm, startSec, endSec, url, idx)) {
                                     is ShazamResult.Matched -> {
                                         httpSuccessCount.incrementAndGet()
                                         hit = res2.track
@@ -305,7 +331,7 @@ object MusicRecognizer {
                                     is ShazamResult.NoMatch -> httpSuccessCount.incrementAndGet()
                                     is ShazamResult.RateLimited -> {
                                         rateLimitedCount.incrementAndGet()
-                                        lastErrorMsg.compareAndSet(null, "Rate-limited by Shazam (HTTP 429). Wait 30 seconds and try again.")
+                                        lastErrorMsg.compareAndSet(null, "Rate-limited by Shazam (HTTP 429). Wait 30s and retry.")
                                     }
                                     is ShazamResult.Error -> lastErrorMsg.compareAndSet(null, res2.message)
                                 }
@@ -313,19 +339,18 @@ object MusicRecognizer {
                         }
 
                         val done = completedCount.incrementAndGet()
-                        val pct = 0.30f + 0.62f * (done.toFloat() / starts.size)
+                        val pct = 0.28f + 0.66f * (done.toFloat() / starts.size)
                         if (hit != null) {
                             val matched = hit!!
                             val liveList = mutex.withLock {
                                 rawHits.add(matched)
                                 mergeHits(rawHits)
                             }
-                            // Enrich artwork on-the-fly for newly found track so user sees covers immediately!
                             onTracksUpdate(enrichArtwork(liveList))
                             onStatus("Found ${liveList.size} song(s) · $done/${starts.size} checked", pct)
                         } else {
                             val count = mutex.withLock { rawHits.size }
-                            onStatus("Scanning $done/${starts.size} (${count} found)…", pct)
+                            onStatus("Scanning $done/${starts.size} ($count found)…", pct)
                         }
                     }
                 }.awaitAll()
@@ -341,11 +366,11 @@ object MusicRecognizer {
             if (chosen.isEmpty()) {
                 val err = when {
                     rateLimitedCount.get() > 0 ->
-                        lastErrorMsg.get() ?: "Too many scans right now. Please wait 30 seconds and try again."
+                        lastErrorMsg.get() ?: "Too many scans right now. Wait 30 seconds and try again."
                     httpSuccessCount.get() == 0 && lastErrorMsg.get() != null ->
                         "Song recognition server error: ${lastErrorMsg.get()}"
                     else ->
-                        "No songs matched in Shazam's database. If the background music is mono-mixed under loud voiceover or royalty-free/unreleased, free fingerprinting can't separate it."
+                        "No songs matched in Shazam's database. This video may only have voiceover, game SFX, or unreleased/royalty-free music."
                 }
                 return@withContext Result.failure(IllegalStateException(err))
             }
@@ -367,8 +392,7 @@ object MusicRecognizer {
     private fun downloadAudioWithMetadata(url: String, scratchDir: File, outTemplate: String): DlOutcome {
         val chromeUa = "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         val attempts: List<Pair<String, YoutubeDLRequest.() -> Unit>> = listOf(
-            // Attempt 1: Dual-stack fast compact audio + info.json
-            "dual" to {
+            "android_tv" to {
                 addOption("--no-playlist")
                 addOption("--no-warnings")
                 addOption("--no-check-certificates")
@@ -376,13 +400,12 @@ object MusicRecognizer {
                 addOption("--socket-timeout", "20")
                 addOption("--retries", "5")
                 addOption("--extractor-retries", "5")
-                addOption("--fragment-retries", "5")
                 addOption("--user-agent", chromeUa)
                 addOption("--write-info-json")
+                addOption("--extractor-args", "youtube:player_client=android,tv_samsung,mweb")
                 addOption("-f", "bestaudio[ext=m4a][abr<=96]/bestaudio[abr<=96]/bestaudio[ext=m4a]/bestaudio/best")
                 addOption("-o", outTemplate)
             },
-            // Attempt 2: Force IPv4 (fixes [Errno 7] flaky IPv6 DNS on Indian 5G+ networks!) + fallback YT clients
             "ipv4" to {
                 addOption("--force-ipv4")
                 addOption("--no-playlist")
@@ -394,13 +417,10 @@ object MusicRecognizer {
                 addOption("--extractor-retries", "5")
                 addOption("--user-agent", chromeUa)
                 addOption("--write-info-json")
-                if (UrlHelper.isYouTubeUrl(url)) {
-                    addOption("--extractor-args", "youtube:player_client=android_vr,ios,android,web")
-                }
+                addOption("--extractor-args", "youtube:player_client=android_vr,ios,android,web")
                 addOption("-f", "ba/b")
                 addOption("-o", outTemplate)
             },
-            // Attempt 3: Force IPv6 (covers IPv6-only 5G+ carriers) + plain bestaudio fallback
             "ipv6" to {
                 addOption("--force-ipv6")
                 addOption("--no-playlist")
@@ -420,15 +440,12 @@ object MusicRecognizer {
         for ((idx, pair) in attempts.withIndex()) {
             val (_, configure) = pair
             if (idx > 0) {
-                // Warm up Android's ConnectivityManager DNS cache before retrying Python's getaddrinfo
                 runCatching {
-                    val host = if (UrlHelper.isYouTubeUrl(url)) "www.youtube.com" else "www.instagram.com"
-                    java.net.InetAddress.getAllByName(host)
+                    java.net.InetAddress.getAllByName("www.youtube.com")
                     java.net.InetAddress.getAllByName("youtubei.googleapis.com")
                 }
-                // Remove stale partial files
                 scratchDir.listFiles()?.filter { it.extension.lowercase() in setOf("part", "ytdl", "tmp") }?.forEach { it.delete() }
-                runCatching { Thread.sleep(1000L) }
+                runCatching { Thread.sleep(800L) }
             }
 
             runCatching {
@@ -446,65 +463,71 @@ object MusicRecognizer {
                     !it.name.endsWith(".info.json") &&
                     it.extension.lowercase() !in setOf("part", "ytdl", "tmp")
             }
-            if (audio != null) {
-                return DlOutcome(audio, infoJson, null)
-            }
+            if (audio != null) return DlOutcome(audio, infoJson, null)
         }
         val infoFallback = scratchDir.listFiles()?.firstOrNull { it.isFile && it.name.endsWith(".info.json") }
         val friendlyErr = if (lastErr != null && ("Errno 7" in lastErr!! || "No address associated" in lastErr!! || "Temporary failure in name resolution" in lastErr!!)) {
-            "Couldn't reach YouTube DNS on this network (tried dual-stack, IPv4 & IPv6). Check internet / toggle Airplane Mode or Private DNS, then retry."
-        } else {
-            lastErr
-        }
+            "Couldn't reach YouTube DNS on this network. Check internet or retry."
+        } else lastErr
         return DlOutcome(null, infoFallback, friendlyErr)
     }
 
-    private data class DecodeInfo(val ok: Boolean, val channels: Int)
+    private data class DecodeInfo(val ok: Boolean, val channels: Int, val error: String? = null)
 
-    private fun decodeFullAudioStereo(
-        ffmpegBin: File,
-        libDir: String,
+    /**
+     * Runs libffmpeg.so with the EXACT LD_LIBRARY_PATH used by youtubedl-android
+     * (python/usr/lib : ffmpeg/usr/lib : aria2c/usr/lib : nativeLibraryDir).
+     */
+    private fun decodeWithFfmpeg(
+        context: Context,
         inputSpec: String,
         outputPcm: File,
         maxSec: Long
     ): DecodeInfo {
-        // Try stereo decode first so we can perform Mid/Side (L-R) voiceover removal!
-        val okStereo = runCatching {
-            val cmd = listOf(
-                ffmpegBin.absolutePath,
-                "-y", "-threads", "0",
-                "-t", "$maxSec",
-                "-i", inputSpec,
-                "-vn", "-ac", "2", "-ar", "$SAMPLE_RATE",
-                "-f", "s16le", "-acodec", "pcm_s16le",
-                outputPcm.absolutePath
-            )
-            val pb = ProcessBuilder(cmd).redirectErrorStream(true)
-            pb.environment()["LD_LIBRARY_PATH"] = libDir
-            val p = pb.start()
-            p.inputStream.bufferedReader().readText()
-            p.waitFor() == 0 && outputPcm.exists() && outputPcm.length() > SAMPLE_RATE * 4L
-        }.getOrDefault(false)
-        if (okStereo) return DecodeInfo(true, 2)
+        val nativeDir = context.applicationInfo.nativeLibraryDir
+        val ffmpegBin = File(nativeDir, "libffmpeg.so")
+        if (!ffmpegBin.exists()) {
+            return DecodeInfo(false, 0, "FFmpeg binary missing")
+        }
 
-        // Fallback mono decode if input fails stereo downmix
-        val okMono = runCatching {
-            val cmd = listOf(
-                ffmpegBin.absolutePath,
-                "-y", "-threads", "0",
-                "-t", "$maxSec",
-                "-i", inputSpec,
-                "-vn", "-ac", "1", "-ar", "$SAMPLE_RATE",
-                "-f", "s16le", "-acodec", "pcm_s16le",
-                outputPcm.absolutePath
-            )
-            val pb = ProcessBuilder(cmd).redirectErrorStream(true)
-            pb.environment()["LD_LIBRARY_PATH"] = libDir
-            val p = pb.start()
-            p.inputStream.bufferedReader().readText()
-            p.waitFor() == 0 && outputPcm.exists() && outputPcm.length() > SAMPLE_RATE * 2L
-        }.getOrDefault(false)
-        return DecodeInfo(okMono, 1)
+        val packages = File(context.noBackupFilesDir, "youtubedl-android/packages")
+        val ldPath = listOf(
+            File(packages, "python/usr/lib").absolutePath,
+            File(packages, "ffmpeg/usr/lib").absolutePath,
+            File(packages, "aria2c/usr/lib").absolutePath,
+            nativeDir
+        ).joinToString(":")
+
+        var lastErr: String? = null
+        for (ch in intArrayOf(2, 1)) {
+            val res = runCatching {
+                val cmd = listOf(
+                    ffmpegBin.absolutePath,
+                    "-y", "-threads", "0",
+                    "-t", "$maxSec",
+                    "-i", inputSpec,
+                    "-vn", "-ac", "$ch", "-ar", "$SAMPLE_RATE",
+                    "-f", "s16le", "-acodec", "pcm_s16le",
+                    outputPcm.absolutePath
+                )
+                val pb = ProcessBuilder(cmd).redirectErrorStream(true)
+                pb.environment()["LD_LIBRARY_PATH"] = ldPath
+                val p = pb.start()
+                val log = p.inputStream.bufferedReader().readText()
+                val code = p.waitFor()
+                if (code == 0 && outputPcm.exists() && outputPcm.length() > SAMPLE_RATE * ch * 2L) {
+                    DecodeInfo(true, ch, null)
+                } else {
+                    val lastLine = log.lines().map { it.trim() }.lastOrNull { it.isNotEmpty() }
+                    DecodeInfo(false, 0, lastLine?.take(120) ?: "FFmpeg exit $code")
+                }
+            }.getOrElse { e ->
+                DecodeInfo(false, 0, e.message?.take(120) ?: "FFmpeg launch error")
+            }
+            if (res.ok) return res
+            lastErr = res.error
+        }
+        return DecodeInfo(false, 0, lastErr)
     }
 
     private fun readPcmWindow(pcmFile: File, startSec: Long, durSec: Long, channels: Int): ShortArray? {
@@ -539,10 +562,7 @@ object MusicRecognizer {
         return out
     }
 
-    /**
-     * Mid/Side vocal attenuation: center-panned voiceover/commentary satisfies L ≈ R,
-     * so L - R dramatically removes speech while preserving stereo background music!
-     */
+    /** Mid/Side vocal attenuation: L - R strips center-panned speech while keeping stereo BGM. */
     private fun extractVocalCutSide(stereoPcm: ShortArray): ShortArray {
         val frames = stereoPcm.size / 2
         val out = ShortArray(frames)
@@ -568,10 +588,13 @@ object MusicRecognizer {
         return sqrt(sum / count.coerceAtLeast(1))
     }
 
-    /** Optional 1-pole high-pass (~180 Hz) + peak normalization so quiet BGM clears Shazam's peak floor. */
-    private fun normalizeAndFilter(samples: ShortArray, highPass: Boolean): ShortArray {
-        val out = FloatArray(samples.size)
-        var maxAmp = 1f
+    /**
+     * Optional 180 Hz high-pass filter + RMS-targeted tanh soft-limiter normalization.
+     * Prevents loud gunshots/shouts from crushing quiet background music gain!
+     */
+    private fun normalizeRms(samples: ShortArray, highPass: Boolean): ShortArray {
+        val tmp = FloatArray(samples.size)
+        var sqSum = 0.0
         if (highPass) {
             val alpha = 0.93f
             var prevX = 0f
@@ -581,26 +604,25 @@ object MusicRecognizer {
                 val y = alpha * (prevY + x - prevX)
                 prevX = x
                 prevY = y
-                out[i] = y
-                val a = abs(y)
-                if (a > maxAmp) maxAmp = a
+                tmp[i] = y
+                sqSum += (y * y).toDouble()
             }
         } else {
             for (i in samples.indices) {
                 val v = samples[i].toFloat()
-                out[i] = v
-                val a = abs(v)
-                if (a > maxAmp) maxAmp = a
+                tmp[i] = v
+                sqSum += (v * v).toDouble()
             }
         }
 
-        // Normalize target peak to 22000 (capped at 25x gain so silence stays quiet)
-        val gain = (22000f / maxAmp).coerceIn(1f, 25f)
-        val result = ShortArray(samples.size)
+        val curRms = sqrt(sqSum / max(1, samples.size))
+        val gain = (4500.0 / max(1.0, curRms)).coerceIn(1.0, 30.0)
+        val out = ShortArray(samples.size)
         for (i in samples.indices) {
-            result[i] = (out[i] * gain).toInt().coerceIn(-32768, 32767).toShort()
+            val scaled = (tmp[i] * gain) / 32000.0
+            out[i] = (32000.0 * tanh(scaled)).toInt().coerceIn(-32768, 32767).toShort()
         }
-        return result
+        return out
     }
 
     private sealed interface ShazamResult {
@@ -622,7 +644,6 @@ object MusicRecognizer {
             val signature = ShazamSignature.from(samples)
             val encodedSig = Base64.encodeToString(signature.encode(), Base64.NO_WRAP)
             val dataUri = ShazamSignature.DATA_URI_PREFIX + encodedSig
-            // Match SongRec & TubeFy exactly: 32-bit Int timestamp!
             val nowInt = System.currentTimeMillis().toInt()
             val sampleMs = samples.size * 1000L / SAMPLE_RATE
 
@@ -869,10 +890,8 @@ object MusicRecognizer {
         val q = URLEncoder.encode(qText, "UTF-8")
 
         val youtubeSongUrl = "https://www.youtube.com/results?search_query=$q"
-        val videoTimestampUrl = if (UrlHelper.isYouTubeUrl(sourceUrl)) {
-            val sep = if ("?" in sourceUrl) "&" else "?"
-            "${sourceUrl}${sep}t=${startSec}s"
-        } else sourceUrl
+        val sep = if ("?" in sourceUrl) "&" else "?"
+        val videoTimestampUrl = "${sourceUrl}${sep}t=${startSec}s"
 
         return DetectedTrack(
             title = safeTitle,

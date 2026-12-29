@@ -401,57 +401,117 @@ object YouTubeAudioFetcher {
     }
 
     /**
-     * Downloads a YouTube googlevideo stream in 2 MB Range chunks (avoids YouTube CDN throttling
-     * and finishes fast on 5G+). Caps max downloaded size to 25 MB for long videos.
+     * Downloads a YouTube googlevideo stream cleanly (handles both HTTP 206 Range chunks and HTTP 200 full body),
+     * validates real audio container magic bytes so HTML/error pages are rejected immediately,
+     * and caps downloaded size to 25 MB for very long videos.
      */
     private fun downloadChunked(url: String, userAgent: String, totalLength: Long, outFile: File): Boolean {
         val maxBytes = 25L * 1024L * 1024L
-        val targetBytes = if (totalLength > 0L) minOf(totalLength, maxBytes) else maxBytes
         val chunkSize = 2L * 1024L * 1024L
 
-        return runCatching {
+        val ok = runCatching {
             FileOutputStream(outFile).use { fos ->
-                if (totalLength <= 0L) {
-                    var start = 0L
-                    while (start < maxBytes) {
-                        val end = minOf(start + chunkSize - 1, maxBytes - 1)
-                        val req = Request.Builder()
-                            .url(url)
-                            .header("User-Agent", userAgent)
-                            .header("Range", "bytes=$start-$end")
-                            .build()
-                        val res = client.newCall(req).execute().use { resp ->
-                            if (resp.code == 416) return@use 0L // reached EOF
-                            if (!resp.isSuccessful && resp.code != 206) return@use -1L
-                            val bytes = resp.body?.bytes() ?: return@use -1L
-                            fos.write(bytes)
-                            bytes.size.toLong()
+                var start = 0L
+                var knownTotal = if (totalLength > 0L) minOf(totalLength, maxBytes) else maxBytes
+
+                while (start < knownTotal && start < maxBytes) {
+                    val end = minOf(start + chunkSize - 1, knownTotal - 1, maxBytes - 1)
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", userAgent)
+                        .header("Range", "bytes=$start-$end")
+                        .build()
+
+                    val outcome = client.newCall(req).execute().use { resp ->
+                        when (resp.code) {
+                            416 -> Pair(-2L, true) // exact EOF
+                            200 -> {
+                                // Server ignored Range and returned the full body -> copy once & STOP!
+                                val body = resp.body ?: return@use Pair(-1L, true)
+                                val written = copyCapped(body.byteStream(), fos, maxBytes - start)
+                                Pair(written, true)
+                            }
+                            206 -> {
+                                val cr = resp.header("Content-Range").orEmpty()
+                                val slashIdx = cr.lastIndexOf('/')
+                                if (slashIdx >= 0) {
+                                    cr.substring(slashIdx + 1).trim().toLongOrNull()?.let { tot ->
+                                        if (tot > 0L) knownTotal = minOf(tot, maxBytes)
+                                    }
+                                }
+                                val body = resp.body ?: return@use Pair(-1L, true)
+                                val written = copyCapped(body.byteStream(), fos, maxBytes - start)
+                                Pair(written, false)
+                            }
+                            else -> Pair(-1L, true)
                         }
-                        if (res < 0L) return@runCatching false
-                        if (res == 0L || res < chunkSize) break
-                        start += res
                     }
-                } else {
-                    var start = 0L
-                    while (start < targetBytes) {
-                        val end = minOf(start + chunkSize - 1, targetBytes - 1)
-                        val req = Request.Builder()
-                            .url(url)
-                            .header("User-Agent", userAgent)
-                            .header("Range", "bytes=$start-$end")
-                            .build()
-                        val got = client.newCall(req).execute().use { resp ->
-                            if (!resp.isSuccessful && resp.code != 206) return@use -1L
-                            val bytes = resp.body?.bytes() ?: return@use -1L
-                            fos.write(bytes)
-                            bytes.size.toLong()
-                        }
-                        if (got <= 0L) return@runCatching false
-                        start += got
-                    }
+
+                    val got = outcome.first
+                    val stopNow = outcome.second
+                    if (got == -2L) break
+                    if (got < 0L) return@runCatching false
+                    if (got == 0L) break
+                    start += got
+                    if (stopNow || (totalLength <= 0L && got < chunkSize && knownTotal == maxBytes)) break
                 }
             }
-            outFile.exists() && outFile.length() > 4096L
+            isValidAudioContainer(outFile)
+        }.getOrDefault(false)
+
+        if (ok) return true
+
+        // Fallback: single plain GET (no Range header) in case CDN rejects Range requests
+        outFile.delete()
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", userAgent)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching false
+                val body = resp.body ?: return@runCatching false
+                FileOutputStream(outFile).use { fos ->
+                    copyCapped(body.byteStream(), fos, maxBytes)
+                }
+            }
+            isValidAudioContainer(outFile)
+        }.getOrDefault(false)
+    }
+
+    private fun copyCapped(input: java.io.InputStream, output: FileOutputStream, cap: Long): Long {
+        val buf = ByteArray(16 * 1024)
+        var total = 0L
+        while (total < cap) {
+            val want = minOf(buf.size.toLong(), cap - total).toInt()
+            val n = input.read(buf, 0, want)
+            if (n < 0) break
+            output.write(buf, 0, n)
+            total += n
+        }
+        return total
+    }
+
+    /** Rejects HTML error pages or empty/corrupt downloads before decoding. */
+    private fun isValidAudioContainer(file: File): Boolean {
+        if (!file.exists() || file.length() < 4096L) return false
+        return runCatching {
+            val head = ByteArray(32)
+            val read = file.inputStream().use { it.read(head) }
+            if (read < 12) return false
+            val text = String(head, 0, read, Charsets.ISO_8859_1)
+            // MP4 / M4A ("ftyp")
+            if (text.contains("ftyp")) return true
+            // WebM / Matroska (EBML header 1A 45 DF A3)
+            if (head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() && head[2] == 0xDF.toByte() && head[3] == 0xA3.toByte()) return true
+            // Ogg ("OggS")
+            if (text.startsWith("OggS")) return true
+            // MP3 ("ID3" or MPEG frame sync 0xFF 0xE0+)
+            if (text.startsWith("ID3")) return true
+            if ((head[0].toInt() and 0xFF) == 0xFF && (head[1].toInt() and 0xE0) == 0xE0) return true
+            // Reject obvious HTML/JSON error responses
+            val trimmed = text.trimStart().lowercase()
+            !(trimmed.startsWith("<") || trimmed.startsWith("{"))
         }.getOrDefault(false)
     }
 }

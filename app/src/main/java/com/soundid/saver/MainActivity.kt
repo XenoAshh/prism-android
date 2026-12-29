@@ -175,15 +175,14 @@ private fun MainApp(initialMusicUrl: String) {
     fun runMusicScan() {
         val clean = UrlHelper.extractUrl(musicUrl) ?: musicUrl.trim()
         if (!UrlHelper.isSupportedForMusicId(clean)) {
-            musicError = "Music ID supports YouTube and Instagram links only."
+            musicError = "Music ID supports YouTube links only."
             return
         }
         musicScanning = true
         musicError = null
         musicTracks = emptyList()
         scope.launch {
-            musicStatus = if (engineReady) "Starting scan…" else "Preparing engine…"
-            withTimeoutOrNull(12_000L) { app.engineReady.first { it } }
+            musicStatus = "Starting scan…"
             MusicRecognizer.scan(
                 context = context,
                 url = clean,

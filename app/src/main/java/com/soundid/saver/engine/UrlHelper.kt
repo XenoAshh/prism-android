@@ -24,7 +24,8 @@ object UrlHelper {
         return host.endsWith("instagram.com") || host == "instagr.am"
     }
 
-    fun isSupportedForMusicId(url: String): Boolean = isYouTubeUrl(url) || isInstagramUrl(url)
+    /** Strictly allow only YouTube URLs for the Music Recognition section. */
+    fun isSupportedForMusicId(url: String): Boolean = isYouTubeUrl(url)
 
     fun platformLabel(url: String): String = when {
         isYouTubeUrl(url) -> "YouTube"

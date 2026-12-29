@@ -32,7 +32,7 @@ import com.soundid.saver.engine.MusicAppLauncher
 import com.soundid.saver.engine.UrlHelper
 
 /**
- * Aquatic Glass Bento Music ID Tab (YouTube & Instagram ONLY):
+ * Aquatic Glass Bento Music ID Tab (YouTube ONLY):
  * - 2-column symmetric bento song cards with HD album cover on TOP, song title & artist BELOW.
  * - Clean "Unknown Song / Unknown Artist" fallback (never dumps gameplay chapter titles!).
  * - Timeline pill on the cover -> jumps to the EXACT start time in the source video.
@@ -83,13 +83,8 @@ fun MusicIdScreen(
                             fontSize = 12.sp
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        GlassChip(active = true) {
-                            Text("YT", fontSize = 11.sp, color = AppColors.Aqua, fontWeight = FontWeight.Bold)
-                        }
-                        GlassChip(active = true) {
-                            Text("IG", fontSize = 11.sp, color = AppColors.Aqua, fontWeight = FontWeight.Bold)
-                        }
+                    GlassChip(active = true) {
+                        Text("YT", fontSize = 11.sp, color = AppColors.Aqua, fontWeight = FontWeight.Bold)
                     }
                 }
 
@@ -100,12 +95,12 @@ fun MusicIdScreen(
                     value = url,
                     onValueChange = onUrlChange,
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("Paste YouTube or Instagram link…", color = AppColors.TextMuted, fontSize = 14.sp) },
+                    placeholder = { Text("Paste YouTube link…", color = AppColors.TextMuted, fontSize = 14.sp) },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
                     isError = !validLink,
                     supportingText = if (!validLink) {
-                        { Text("Only YouTube & Instagram links are supported in Music ID.") }
+                        { Text("Only YouTube links are supported in Music ID.") }
                     } else null,
                     trailingIcon = {
                         IconButton(onClick = onPaste) {
