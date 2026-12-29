@@ -29,7 +29,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Translucent Share-Sheet Overlay Activity.
- * When the user taps Share -> SoundID inside YouTube, Instagram, Chrome, TikTok, etc.,
+ * When the user taps Share -> Prism inside YouTube, Instagram, Chrome, TikTok, etc.,
  * this pops the Snaptube-style dark bottom sheet right over the active app.
  */
 class ShareActivity : ComponentActivity() {

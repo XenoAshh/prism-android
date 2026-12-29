@@ -31,7 +31,7 @@ import com.soundid.saver.data.JunkCategory
 import com.soundid.saver.data.formatBytes
 
 /**
- * Original Aquatic Glass Bento "Storage Vault" Cleaner (designed uniquely for SoundID!).
+ * Original Aquatic Glass Bento "Storage Vault" Cleaner (designed uniquely for Prism!).
  * Features:
  * - Custom radial aqua storage ring showing cleanable bytes vs. total scanned
  * - 2x2 symmetric frosted bento category cards
