@@ -94,6 +94,7 @@ object MusicRecognizer {
         try {
             onStatus("Downloading audio…", 0.10f)
             var downloaded: File? = null
+            var hlsUrl: String? = null
             var duration = 0L
             var dlError: String? = null
             val metaTracks = mutableListOf<DetectedTrack>()
@@ -101,6 +102,7 @@ object MusicRecognizer {
             if (UrlHelper.isYouTubeUrl(url)) {
                 val nativeRes = YouTubeAudioFetcher.fetchAudio(url, scratchDir)
                 downloaded = nativeRes.audioFile
+                hlsUrl = nativeRes.hlsUrl
                 duration = nativeRes.durationSec
                 dlError = nativeRes.error
                 if (nativeRes.description.isNotBlank()) {
@@ -108,12 +110,11 @@ object MusicRecognizer {
                 }
             }
 
-            if (downloaded == null) {
+            if (downloaded == null && hlsUrl.isNullOrBlank()) {
                 val audioOutTemplate = File(scratchDir, "audio.%(ext)s").absolutePath
                 val ytDlpRes = downloadAudioWithMetadata(url, scratchDir, audioOutTemplate)
                 downloaded = ytDlpRes.audioFile
                 val infoJson = ytDlpRes.infoJson
-                // Prefer InnerTube's real reason over yt-dlp's Python [Errno 7] DNS bug on Jio 5G+
                 val ytErr = ytDlpRes.error
                 dlError = when {
                     dlError != null && (ytErr == null || "DNS" in ytErr) -> dlError
@@ -153,7 +154,8 @@ object MusicRecognizer {
                 onTracksUpdate(enrichArtwork(metaTracks))
             }
 
-            if (downloaded == null) {
+            val inputSpec = downloaded?.absolutePath ?: hlsUrl
+            if (inputSpec.isNullOrBlank()) {
                 return@withContext if (metaTracks.isNotEmpty()) {
                     Result.success(enrichArtwork(metaTracks))
                 } else {
@@ -174,19 +176,49 @@ object MusicRecognizer {
 
             onStatus("Decoding audio…", 0.24f)
             val pcmFile = File(scratchDir, "decoded_stereo.pcm")
-            val decodeInfo = decodeFullAudioStereo(
+            var decodeInfo = decodeFullAudioStereo(
                 ffmpegBin = ffmpegBin,
                 libDir = context.applicationInfo.nativeLibraryDir,
-                input = downloaded,
+                inputSpec = inputSpec,
                 outputPcm = pcmFile,
                 maxSec = MAX_SCAN_SEC
             )
+
+            // If direct file failed decode and we have an HLS manifest URL, try streaming HLS directly
+            if ((!decodeInfo.ok || !pcmFile.exists() || pcmFile.length() < SAMPLE_RATE * 4L) &&
+                downloaded != null && !hlsUrl.isNullOrBlank()
+            ) {
+                decodeInfo = decodeFullAudioStereo(
+                    ffmpegBin = ffmpegBin,
+                    libDir = context.applicationInfo.nativeLibraryDir,
+                    inputSpec = hlsUrl,
+                    outputPcm = pcmFile,
+                    maxSec = MAX_SCAN_SEC
+                )
+            }
+
+            // If HLS URL decode failed and we skipped yt-dlp earlier, give yt-dlp one last try
+            if ((!decodeInfo.ok || !pcmFile.exists() || pcmFile.length() < SAMPLE_RATE * 4L) && downloaded == null) {
+                val audioOutTemplate = File(scratchDir, "audio_fb.%(ext)s").absolutePath
+                val ytDlpRes = downloadAudioWithMetadata(url, scratchDir, audioOutTemplate)
+                if (ytDlpRes.audioFile != null) {
+                    decodeInfo = decodeFullAudioStereo(
+                        ffmpegBin = ffmpegBin,
+                        libDir = context.applicationInfo.nativeLibraryDir,
+                        inputSpec = ytDlpRes.audioFile.absolutePath,
+                        outputPcm = pcmFile,
+                        maxSec = MAX_SCAN_SEC
+                    )
+                } else if (!ytDlpRes.error.isNullOrBlank()) {
+                    dlError = ytDlpRes.error
+                }
+            }
 
             if (!decodeInfo.ok || !pcmFile.exists() || pcmFile.length() < SAMPLE_RATE * 4L) {
                 return@withContext if (metaTracks.isNotEmpty()) {
                     Result.success(enrichArtwork(metaTracks))
                 } else {
-                    Result.failure(IllegalStateException("Could not decode the video's audio stream."))
+                    Result.failure(IllegalStateException(dlError ?: "Could not decode the video's audio stream."))
                 }
             }
 
