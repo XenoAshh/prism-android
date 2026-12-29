@@ -97,7 +97,7 @@ object YouTubeStreamDownloader {
         val videoId = YouTubeAudioFetcher.extractVideoId(task.url) ?: System.currentTimeMillis().toString()
         val tmpDir = File(context.cacheDir, "yt_fast_$videoId").apply { mkdirs() }
 
-        try {
+        return try {
             if (task.option.kind == MediaKind.AUDIO) {
                 val wantMp3 = task.option.ext.equals("mp3", ignoreCase = true)
                 val audioStream = pickBestAudio(info)
