@@ -80,12 +80,28 @@ object NativeAudioDecoder {
             var wroteFrames = 0L
             val maxOutFrames = targetSampleRate * maxSec
 
-            // Resampling state (linear interpolation from srcRate -> targetSampleRate)
+            // Resampling state (2-pole anti-aliasing low-pass at ~6.5 kHz + linear interpolation)
             var ratio = srcRate.toDouble() / targetSampleRate.toDouble()
             var phase = 0.0
             var havePrev = false
             var prevL = 0f
             var prevR = 0f
+            // Cascaded 2-pole low-pass filter prevents frequencies >8 kHz (gunshots/hi-hats/sibilance)
+            // from aliasing straight down into the 250–5500 Hz Shazam recognition band!
+            var lpAlpha = 1f
+            fun updateAntiAliasFilter(inRate: Int) {
+                if (inRate > targetSampleRate) {
+                    val cutoffHz = (targetSampleRate * 0.40).coerceAtMost(6500.0) // ~6.4 kHz for 16 kHz output
+                    val rc = 1.0 / (2.0 * kotlin.math.PI * cutoffHz)
+                    val dt = 1.0 / inRate.toDouble()
+                    lpAlpha = (dt / (rc + dt)).toFloat().coerceIn(0.05f, 1f)
+                } else {
+                    lpAlpha = 1f
+                }
+            }
+            updateAntiAliasFilter(srcRate)
+            var lp1L = 0f; var lp2L = 0f
+            var lp1R = 0f; var lp2R = 0f
             val writeBuf = ByteArray(16 * 1024)
             var writePos = 0
 
@@ -144,6 +160,7 @@ object NativeAudioDecoder {
                             AudioFormat.ENCODING_PCM_16BIT
                         }
                         ratio = srcRate.toDouble() / targetSampleRate.toDouble()
+                        updateAntiAliasFilter(srcRate)
                     }
                     outIdx >= 0 -> {
                         val outBuf = codec.getOutputBuffer(outIdx)
@@ -157,16 +174,31 @@ object NativeAudioDecoder {
                             val framesInChunk = info.size / frameBytes
 
                             for (f in 0 until framesInChunk) {
-                                val curL: Float
-                                val curR: Float
+                                val rawL: Float
+                                val rawR: Float
                                 if (isFloat) {
-                                    curL = outBuf.float * 32767f
-                                    curR = if (srcChannels >= 2) outBuf.float * 32767f else curL
+                                    rawL = outBuf.float * 32767f
+                                    rawR = if (srcChannels >= 2) outBuf.float * 32767f else rawL
                                     for (skip in 2 until srcChannels) outBuf.float
                                 } else {
-                                    curL = outBuf.short.toFloat()
-                                    curR = if (srcChannels >= 2) outBuf.short.toFloat() else curL
+                                    rawL = outBuf.short.toFloat()
+                                    rawR = if (srcChannels >= 2) outBuf.short.toFloat() else rawL
                                     for (skip in 2 until srcChannels) outBuf.short
+                                }
+
+                                // 2-pole anti-aliasing low-pass before decimation
+                                val curL: Float
+                                val curR: Float
+                                if (lpAlpha < 0.99f) {
+                                    lp1L += lpAlpha * (rawL - lp1L)
+                                    lp2L += lpAlpha * (lp1L - lp2L)
+                                    lp1R += lpAlpha * (rawR - lp1R)
+                                    lp2R += lpAlpha * (lp1R - lp2R)
+                                    curL = lp2L
+                                    curR = lp2R
+                                } else {
+                                    curL = rawL
+                                    curR = rawR
                                 }
 
                                 if (!havePrev) {

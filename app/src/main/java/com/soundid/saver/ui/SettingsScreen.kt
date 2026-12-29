@@ -1,5 +1,10 @@
 package com.soundid.saver.ui
 
+import android.app.ActivityManager
+import android.content.Context
+import android.os.Debug
+import android.os.Process
+import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,6 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import com.soundid.saver.data.AppThemeMode
 import com.soundid.saver.data.UserSettings
 import com.soundid.saver.data.formatBytes
@@ -180,6 +186,11 @@ fun SettingsScreen(
                     onClick = { if (!updatingEngine) onUpdateEngine() }
                 )
             }
+        }
+
+        // Live RAM & CPU usage monitor (polls only while Settings is visible)
+        item {
+            SystemMonitorCard()
         }
     }
 
@@ -389,5 +400,125 @@ private fun SettingToggleRow(
                 uncheckedTrackColor = Color(0x22FFFFFF)
             )
         )
+    }
+}
+
+@Composable
+private fun SystemMonitorCard() {
+    val context = LocalContext.current
+    val p = LocalAppPalette.current
+    val cores = remember { Runtime.getRuntime().availableProcessors().coerceAtLeast(1) }
+
+    var appRamMb by remember { mutableFloatStateOf(0f) }
+    var deviceUsedGb by remember { mutableFloatStateOf(0f) }
+    var deviceTotalGb by remember { mutableFloatStateOf(1f) }
+    var cpuPercent by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(Unit) {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        var lastCpuMs = Process.getElapsedCpuTime()
+        var lastWallMs = SystemClock.elapsedRealtime()
+
+        while (true) {
+            val rt = Runtime.getRuntime()
+            val javaBytes = rt.totalMemory() - rt.freeMemory()
+            val nativeBytes = Debug.getNativeHeapAllocatedSize()
+            appRamMb = (javaBytes + nativeBytes) / (1024f * 1024f)
+
+            am.getMemoryInfo(memInfo)
+            val totalB = memInfo.totalMem.coerceAtLeast(1L)
+            val usedB = (totalB - memInfo.availMem).coerceAtLeast(0L)
+            deviceTotalGb = totalB / (1024f * 1024f * 1024f)
+            deviceUsedGb = usedB / (1024f * 1024f * 1024f)
+
+            val nowCpuMs = Process.getElapsedCpuTime()
+            val nowWallMs = SystemClock.elapsedRealtime()
+            val wallDelta = (nowWallMs - lastWallMs).coerceAtLeast(1L)
+            val cpuDelta = (nowCpuMs - lastCpuMs).coerceAtLeast(0L)
+            cpuPercent = ((cpuDelta.toFloat() / (wallDelta * cores)) * 100f).coerceIn(0f, 100f)
+            lastCpuMs = nowCpuMs
+            lastWallMs = nowWallMs
+
+            delay(1500L)
+        }
+    }
+
+    val ramFraction = (deviceUsedGb / deviceTotalGb.coerceAtLeast(0.1f)).coerceIn(0f, 1f)
+    val cpuFraction = (cpuPercent / 100f).coerceIn(0f, 1f)
+
+    GlassBentoCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            GroupLabel("System")
+            Spacer(Modifier.weight(1f))
+            Row(
+                modifier = Modifier
+                    .padding(bottom = 8.dp)
+                    .clip(CircleShape)
+                    .background(p.accent.copy(alpha = 0.14f))
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(p.accent)
+                )
+                Spacer(Modifier.width(5.dp))
+                Text("LIVE", color = p.accent, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
+            }
+        }
+
+        MetricBarRow(
+            icon = Icons.Outlined.Memory,
+            label = "RAM",
+            value = "Prism %.0f MB · %.1f / %.1f GB".format(appRamMb, deviceUsedGb, deviceTotalGb),
+            progress = ramFraction
+        )
+        Spacer(Modifier.height(10.dp))
+        MetricBarRow(
+            icon = Icons.Outlined.Speed,
+            label = "CPU",
+            value = "%.1f%% · %d cores".format(cpuPercent, cores),
+            progress = cpuFraction
+        )
+    }
+}
+
+@Composable
+private fun MetricBarRow(
+    icon: ImageVector,
+    label: String,
+    value: String,
+    progress: Float
+) {
+    val p = LocalAppPalette.current
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = AppColors.TextSecondary, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(label, color = AppColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            Text(value, color = AppColors.TextSecondary, fontSize = 11.5.sp)
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(CircleShape)
+                .background(Color(0x1EFFFFFF))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(progress.coerceIn(0.02f, 1f))
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(p.accent)
+            )
+        }
     }
 }

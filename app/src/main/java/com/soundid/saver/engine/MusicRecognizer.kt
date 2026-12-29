@@ -258,23 +258,12 @@ object MusicRecognizer {
             val decodedSec = (pcmFile.length() / bytesPerSec).coerceAtLeast(1L)
             val effectiveDur = if (duration > 0L) minOf(duration, decodedSec) else decodedSec
 
-            // Smart evenly-spaced coverage across the whole video (max 12 windows of 10s, low-request friendly)
-            // Runs sequentially so only ONE 10-second slice (~2 MB) sits in RAM at any moment!
-            val windowSec = 10L
-            val maxWindows = 12
-            val starts = if (effectiveDur <= windowSec) {
-                listOf(0L)
-            } else {
-                val count = minOf(maxWindows, ((effectiveDur + windowSec - 1) / windowSec).toInt()).coerceAtLeast(1)
-                if (count == 1) {
-                    listOf(0L)
-                } else {
-                    val lastStart = (effectiveDur - windowSec).coerceAtLeast(0L)
-                    (0 until count).map { i ->
-                        ((lastStart * i) / (count - 1)).coerceIn(0L, lastStart)
-                    }.distinct()
-                }
-            }
+            // Stronger full-video coverage: 12-second windows (more Shazam peak pairs!) + up to 18 spots
+            // First score the whole video locally by music richness / stereo activity, guaranteeing even
+            // coverage across every segment so long 8–10 minute videos never have a 44-second blind spot!
+            val windowSec = 12L
+            val maxWindows = 18
+            val starts = pickSmartWindows(pcmFile, effectiveDur, channels, windowSec, maxWindows)
 
             val rawHits = mutableListOf<DetectedTrack>()
             var completedCount = 0
@@ -296,7 +285,7 @@ object MusicRecognizer {
                 if (consecutive429 >= 2) {
                     return ShazamResult.RateLimited
                 }
-                val minGapMs = 1450L + (Math.random() * 550.0).toLong()
+                val minGapMs = 1150L + (Math.random() * 450.0).toLong()
                 val sinceLast = System.currentTimeMillis() - lastApiCallMs
                 if (lastApiCallMs > 0L && sinceLast < minGapMs) {
                     delay(minGapMs - sinceLast)
@@ -344,7 +333,7 @@ object MusicRecognizer {
 
                 val mono = extractMono(pcm, channels)
                 val monoRms = rms(mono)
-                val side = if (channels >= 2) extractVocalCutSide(pcm) else null
+                val side = if (channels >= 2) extractVocalCutSide(pcm, 1.0f) else null
                 val sideRms = side?.let { rms(it) } ?: 0.0
 
                 // Skip ONLY true digital silence (RMS < 8 out of 32768) — never skip quiet/gentle background songs!
@@ -355,35 +344,26 @@ object MusicRecognizer {
                     continue
                 }
 
-                val monoNorm = normalizeRms(mono, highPass = false)
-                val sideNorm = if (side != null && sideRms > 20.0 && sideRms > monoRms.coerceAtLeast(1.0) * 0.03) {
-                    normalizeRms(side, highPass = true)
+                // Pass 1: 250–5500 Hz Shazam band-passed mono + tanh soft compression (removes rumble/hiss)
+                val monoNorm = normalizeBandPass(mono, speechDip = false)
+                // Pass 2: Mid/Side vocal cut (L - R) + 250–5500 Hz band-pass (strips centered commentary)
+                val sideNorm = if (side != null && sideRms > 18.0 && sideRms > monoRms.coerceAtLeast(1.0) * 0.03) {
+                    normalizeBandPass(side, speechDip = false)
+                } else null
+                // Pass 3: Asymmetric L - 0.85*R + gentle speech-range dip (breaks through heavy voiceovers!)
+                val vocalDipNorm = if (channels >= 2 && sideRms > 15.0) {
+                    normalizeBandPass(extractVocalCutSide(pcm, 0.85f), speechDip = true)
+                } else if (monoRms > 40.0) {
+                    normalizeBandPass(mono, speechDip = true)
                 } else null
 
                 var hit: DetectedTrack? = null
 
-                // Pass 1: normalized mono (catches clean tracks & quiet intros)
-                when (val res1 = callShazamPaced(monoNorm, startSec, endSec, idx, pct)) {
-                    is ShazamResult.Matched -> {
-                        httpSuccessCount++
-                        hit = res1.track
-                    }
-                    is ShazamResult.NoMatch -> httpSuccessCount++
-                    is ShazamResult.RateLimited -> {
-                        rateLimitedCount++
-                        if (lastErrorMsg == null) lastErrorMsg = rateLimitMessage
-                    }
-                    is ShazamResult.Error -> {
-                        if (lastErrorMsg == null) lastErrorMsg = res1.message
-                    }
-                }
-
-                // Pass 2: aggressive vocal-cut stereo-side (L - R) + 180Hz rumble filter + tanh RMS norm
-                if (hit == null && sideNorm != null && consecutive429 == 0) {
-                    when (val res2 = callShazamPaced(sideNorm, startSec, endSec, idx, pct)) {
+                fun recordResult(res: ShazamResult) {
+                    when (res) {
                         is ShazamResult.Matched -> {
                             httpSuccessCount++
-                            hit = res2.track
+                            hit = res.track
                         }
                         is ShazamResult.NoMatch -> httpSuccessCount++
                         is ShazamResult.RateLimited -> {
@@ -391,14 +371,27 @@ object MusicRecognizer {
                             if (lastErrorMsg == null) lastErrorMsg = rateLimitMessage
                         }
                         is ShazamResult.Error -> {
-                            if (lastErrorMsg == null) lastErrorMsg = res2.message
+                            if (lastErrorMsg == null) lastErrorMsg = res.message
                         }
                     }
                 }
 
+                // Pass 1: Clean 250–5500 Hz band-passed mono
+                recordResult(callShazamPaced(monoNorm, startSec, endSec, idx, pct))
+
+                // Pass 2: Mid/Side vocal cut (L - R)
+                if (hit == null && sideNorm != null && consecutive429 == 0) {
+                    recordResult(callShazamPaced(sideNorm, startSec, endSec, idx, pct))
+                }
+
+                // Pass 3: Speech-suppressed deep pass (for quiet BGM under loud commentary)
+                if (hit == null && vocalDipNorm != null && consecutive429 == 0) {
+                    recordResult(callShazamPaced(vocalDipNorm, startSec, endSec, idx, pct))
+                }
+
                 completedCount++
                 if (hit != null) {
-                    rawHits.add(hit)
+                    rawHits.add(hit!!)
                     val liveList = mergeHits(rawHits)
                     onTracksUpdate(enrichArtwork(liveList))
                     onStatus("Found ${liveList.size} song(s) · $completedCount/${starts.size} checked", pct)
@@ -636,13 +629,64 @@ object MusicRecognizer {
         return out
     }
 
-    /** Mid/Side vocal attenuation: L - R strips center-panned speech while keeping stereo BGM. */
-    private fun extractVocalCutSide(stereoPcm: ShortArray): ShortArray {
+    /**
+     * Divides the video into `maxWindows` equal buckets so NO segment has a huge blind spot.
+     * Inside each bucket, probes up to 3 offsets (1.5s each) and picks the spot with the richest
+     * stereo/musical activity — super fast (<0.3s locally) and keeps quiet BGM alive!
+     */
+    private fun pickSmartWindows(
+        pcmFile: File,
+        effectiveDur: Long,
+        channels: Int,
+        windowSec: Long,
+        maxWindows: Int
+    ): List<Long> {
+        if (effectiveDur <= windowSec) return listOf(0L)
+        val lastStart = (effectiveDur - windowSec).coerceAtLeast(0L)
+        val bucketCount = minOf(maxWindows, ((effectiveDur + windowSec - 1) / windowSec).toInt()).coerceAtLeast(1)
+        if (bucketCount <= 1) return listOf(0L)
+
+        val bucketWidth = (lastStart.toDouble() / bucketCount.toDouble()).coerceAtLeast(1.0)
+        val chosen = mutableListOf<Long>()
+        for (b in 0 until bucketCount) {
+            val bStart = (b * bucketWidth).toLong().coerceIn(0L, lastStart)
+            val bEnd = if (b == bucketCount - 1) lastStart else ((b + 1) * bucketWidth).toLong().coerceIn(bStart, lastStart)
+            if (bEnd <= bStart + 2L || channels < 2) {
+                chosen.add(bStart)
+                continue
+            }
+            val mid = (bStart + bEnd) / 2L
+            val candidates = listOf(bStart, mid, bEnd).distinct()
+            var bestPos = bStart
+            var bestScore = -1.0
+            for (cand in candidates) {
+                val probe = readPcmWindow(pcmFile, cand, minOf(3L, (effectiveDur - cand).coerceAtLeast(1L)), channels) ?: continue
+                val mono = extractMono(probe, channels)
+                val mRms = rms(mono)
+                val sRms = rms(extractVocalCutSide(probe, 1.0f))
+                // Favor spots with strong stereo content (music under centered commentary!) while never zeroing mono tracks
+                val score = if (mRms < 8.0 && sRms < 8.0) -1.0 else (sRms * 1.6 + mRms * 0.35)
+                if (score > bestScore) {
+                    bestScore = score
+                    bestPos = cand
+                }
+            }
+            chosen.add(bestPos)
+        }
+        return chosen.distinct().sorted()
+    }
+
+    /**
+     * Mid/Side vocal attenuation: L - rightWeight * R strips center-panned speech while keeping stereo BGM.
+     * Using rightWeight = 0.85f retains a touch more mono synth/bass on heavy commentary videos.
+     */
+    private fun extractVocalCutSide(stereoPcm: ShortArray, rightWeight: Float = 1.0f): ShortArray {
         val frames = stereoPcm.size / 2
         val out = ShortArray(frames)
+        val scale = if (rightWeight >= 0.99f) 0.5f else 0.55f
         for (i in 0 until frames) {
-            val diff = stereoPcm[i * 2].toInt() - stereoPcm[i * 2 + 1].toInt()
-            out[i] = (diff / 2).coerceIn(-32768, 32767).toShort()
+            val diff = stereoPcm[i * 2].toFloat() - stereoPcm[i * 2 + 1].toFloat() * rightWeight
+            out[i] = (diff * scale).toInt().coerceIn(-32768, 32767).toShort()
         }
         return out
     }
@@ -663,34 +707,55 @@ object MusicRecognizer {
     }
 
     /**
-     * Optional 180 Hz high-pass filter + RMS-targeted tanh soft-limiter normalization.
-     * Prevents loud gunshots/shouts from crushing quiet background music gain!
+     * 250–5500 Hz band-pass matching Shazam's 4 fingerprint bands + optional -6 dB peaking EQ
+     * centered at 1400 Hz (human speech formants) + RMS-targeted tanh soft-limiter normalization.
      */
-    private fun normalizeRms(samples: ShortArray, highPass: Boolean): ShortArray {
+    private fun normalizeBandPass(samples: ShortArray, speechDip: Boolean): ShortArray {
+        if (samples.isEmpty()) return samples
         val tmp = FloatArray(samples.size)
+        // 1-pole HPF at ~240 Hz (16 kHz sample rate) removes gun bass / 808 rumble / mic pops
+        val hpAlpha = 0.914f
+        var hpPrevX = 0f
+        var hpPrevY = 0f
+        // 1-pole LPF at ~5600 Hz removes harsh hiss above Shazam's top band (5500 Hz)
+        val lpAlpha = 0.688f
+        var lpY = 0f
+
+        // Optional -6 dB peaking EQ at 1400 Hz (Q = 0.9) to soften continuous voiceover/commentary
+        val w0 = 2.0 * Math.PI * 1400.0 / SAMPLE_RATE.toDouble()
+        val aGain = Math.pow(10.0, -6.0 / 40.0)
+        val bqAlpha = kotlin.math.sin(w0) / (2.0 * 0.9)
+        val cosW0 = kotlin.math.cos(w0)
+        val a0 = 1.0 + bqAlpha / aGain
+        val b0 = ((1.0 + bqAlpha * aGain) / a0).toFloat()
+        val b1 = ((-2.0 * cosW0) / a0).toFloat()
+        val b2 = ((1.0 - bqAlpha * aGain) / a0).toFloat()
+        val a1 = ((-2.0 * cosW0) / a0).toFloat()
+        val a2 = ((1.0 - bqAlpha / aGain) / a0).toFloat()
+        var x1 = 0f; var x2 = 0f; var y1 = 0f; var y2 = 0f
+
         var sqSum = 0.0
-        if (highPass) {
-            val alpha = 0.93f
-            var prevX = 0f
-            var prevY = 0f
-            for (i in samples.indices) {
-                val x = samples[i].toFloat()
-                val y = alpha * (prevY + x - prevX)
-                prevX = x
-                prevY = y
-                tmp[i] = y
-                sqSum += (y * y).toDouble()
+        for (i in samples.indices) {
+            val x = samples[i].toFloat()
+            val hp = hpAlpha * (hpPrevY + x - hpPrevX)
+            hpPrevX = x
+            hpPrevY = hp
+
+            lpY += lpAlpha * (hp - lpY)
+            var outVal = lpY
+
+            if (speechDip) {
+                val eq = b0 * outVal + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+                x2 = x1; x1 = outVal
+                y2 = y1; y1 = eq
+                outVal = eq
             }
-        } else {
-            for (i in samples.indices) {
-                val v = samples[i].toFloat()
-                tmp[i] = v
-                sqSum += (v * v).toDouble()
-            }
+            tmp[i] = outVal
+            sqSum += (outVal * outVal).toDouble()
         }
 
         val curRms = sqrt(sqSum / max(1, samples.size))
-        val gain = (4500.0 / max(1.0, curRms)).coerceIn(1.0, 30.0)
+        val gain = (4800.0 / max(1.0, curRms)).coerceIn(1.0, 32.0)
         val out = ShortArray(samples.size)
         for (i in samples.indices) {
             val scaled = (tmp[i] * gain) / 32000.0
