@@ -68,8 +68,8 @@ class ShareActivity : ComponentActivity() {
             var error by remember { mutableStateOf<String?>(null) }
 
             LaunchedEffect(url) {
-                // YouTube & direct OpenGraph sites don't need Python/yt-dlp startup — load INSTANTLY!
-                if (!UrlHelper.isYouTubeUrl(url)) {
+                // YouTube & Instagram use native OkHttp/NewPipe — don't block on Python/yt-dlp startup!
+                if (!UrlHelper.isYouTubeUrl(url) && !UrlHelper.isInstagramUrl(url)) {
                     withTimeoutOrNull(2_500L) {
                         app.engineReady.first { it }
                     }

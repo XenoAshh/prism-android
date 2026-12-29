@@ -52,6 +52,7 @@ object DownloadEngine {
     }
 
     private val http = OkHttpClient.Builder()
+        .dns(YouTubeAudioFetcher.resilientDns)
         .cookieJar(memoryCookies)
         .followRedirects(true)
         .followSslRedirects(true)
@@ -139,13 +140,31 @@ object DownloadEngine {
             if (ytPreview != null) return@withContext ytPreview
         }
 
-        // Fast Path 2: OkHttp BoringSSL OpenGraph preview (~0.8s) for non-YouTube sites
-        if (!UrlHelper.isYouTubeUrl(url)) {
-            val scraped = scrapeDirectMedia(url)
-            if (scraped != null && (scraped.title.isNotBlank() || scraped.thumbnailUrl.isNotBlank())) {
+        // Fast Path 2: Native Instagram preview (data-sjs + embed/captioned, caches MP4 for instant download!)
+        if (UrlHelper.isInstagramUrl(url)) {
+            val ig = InstagramFetcher.fetch(http, url)
+            if (ig != null && (ig.thumbnailUrl.isNotBlank() || !InstagramFetcher.isGenericTitle(ig.title))) {
                 return@withContext MediaPreview(
                     url = url,
-                    title = scraped.title.ifBlank { "${UrlHelper.platformLabel(url)} Video" },
+                    title = ig.title,
+                    uploader = ig.uploader.ifBlank { "Instagram" },
+                    durationSec = ig.durationSec,
+                    thumbnailUrl = ig.thumbnailUrl,
+                    description = "",
+                    quickOptions = defaultQuickOptions(ig.durationSec.takeIf { it > 0L } ?: 30L),
+                    allOptions = allQualityOptions(ig.durationSec.takeIf { it > 0L } ?: 30L)
+                )
+            }
+        }
+
+        // Fast Path 3: OkHttp BoringSSL OpenGraph preview (~0.8s) for other sites
+        if (!UrlHelper.isYouTubeUrl(url) && !UrlHelper.isInstagramUrl(url)) {
+            val scraped = scrapeDirectMedia(url)
+            val realTitle = scraped?.title?.takeUnless { InstagramFetcher.isGenericTitle(it) }.orEmpty()
+            if (scraped != null && (scraped.thumbnailUrl.isNotBlank() || realTitle.isNotBlank())) {
+                return@withContext MediaPreview(
+                    url = url,
+                    title = realTitle.ifBlank { "${UrlHelper.platformLabel(url)} Video" },
                     uploader = UrlHelper.platformLabel(url),
                     durationSec = 0L,
                     thumbnailUrl = scraped.thumbnailUrl,
@@ -156,7 +175,7 @@ object DownloadEngine {
             }
         }
 
-        // Fallback: yt-dlp --dump-single-json (when fast paths returned nothing)
+        // Fallback: yt-dlp --dump-single-json (when fast paths returned nothing real)
         val origin = originOf(url)
         val jsonAttempt = runCatching {
             val req = YoutubeDLRequest(url).apply {
@@ -168,7 +187,9 @@ object DownloadEngine {
                 addOption("--geo-bypass")
                 addOption("--force-ipv4")
                 addOption("--socket-timeout", "12")
-                addOption("--user-agent", BROWSER_UA)
+                if (!UrlHelper.isInstagramUrl(url)) {
+                    addOption("--user-agent", BROWSER_UA)
+                }
                 if (origin.isNotBlank()) addOption("--referer", origin)
                 addOption("--add-header", "Accept-Language:en-US,en;q=0.9")
                 if (UrlHelper.isYouTubeUrl(url)) {
@@ -269,6 +290,39 @@ object DownloadEngine {
                         )
                     }
                     return@withContext Result.success(savedFile)
+                }
+                if (task.id in cancelledIds) {
+                    return@withContext Result.failure(IllegalStateException("Cancelled"))
+                }
+                updateTask(task.id) { it.copy(progress = 0f, statusLine = "Trying backup engine…") }
+            }
+
+            // Fast Path: Native Instagram Reel/Post downloader (embed/captioned + data-sjs, zero login!)
+            if (UrlHelper.isInstagramUrl(task.url)) {
+                val ig = InstagramFetcher.fetch(http, task.url)
+                if (ig != null && ig.videoUrl.isNotBlank()) {
+                    val directOut = downloadDirectMedia(
+                        context = context,
+                        task = task,
+                        mediaUrl = ig.videoUrl,
+                        scrapedTitle = ig.title,
+                        referer = "https://www.instagram.com/",
+                        outDir = outDir,
+                        onProgress = onProgress
+                    )
+                    if (directOut != null) {
+                        if (settings.autoDeleteTemp) tmpDir.deleteRecursively()
+                        MediaScannerConnection.scanFile(context, arrayOf(directOut.absolutePath), null, null)
+                        updateTask(task.id) {
+                            it.copy(
+                                status = DownloadStatus.COMPLETED,
+                                progress = 1f,
+                                statusLine = "Saved to Downloads/SoundID",
+                                outputPath = directOut.absolutePath
+                            )
+                        }
+                        return@withContext Result.success(directOut)
+                    }
                 }
                 if (task.id in cancelledIds) {
                     return@withContext Result.failure(IllegalStateException("Cancelled"))
@@ -401,7 +455,9 @@ object DownloadEngine {
         addOption("--retries", "4")
         addOption("--fragment-retries", "4")
         addOption("--file-access-retries", "4")
-        addOption("--user-agent", BROWSER_UA)
+        if (!origin.contains("instagram.com", ignoreCase = true)) {
+            addOption("--user-agent", BROWSER_UA)
+        }
         if (origin.isNotBlank()) addOption("--referer", origin)
         addOption("--add-header", "Accept-Language:en-US,en;q=0.9")
         addOption("-P", "temp:${tmpDir.absolutePath}")
@@ -595,7 +651,11 @@ object DownloadEngine {
         } else {
             lines.lastOrNull()
         }
-        return err?.take(160)
+        val cleaned = err?.trim().orEmpty()
+        if (cleaned.contains("[Instagram]", ignoreCase = true) && (cleaned.endsWith(":") || cleaned.contains("login", true) || cleaned.contains("rate-limit", true) || cleaned.contains("empty media", true))) {
+            return "Instagram blocked this Reel (login-gated, private, or rate-limited). Try again shortly or update downloader."
+        }
+        return cleaned.takeIf { it.isNotBlank() }?.take(160)
     }
 
     suspend fun updateEngine(context: Context): Result<String> = withContext(Dispatchers.IO) {

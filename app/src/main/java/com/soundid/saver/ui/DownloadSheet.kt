@@ -106,30 +106,53 @@ fun DownloadSheetContent(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (preview.thumbnailUrl.isNotBlank()) {
+                    val context = androidx.compose.ui.platform.LocalContext.current
+                    val origin = remember(preview.url) {
+                        runCatching {
+                            val u = android.net.Uri.parse(preview.url)
+                            if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}/" else ""
+                        }.getOrDefault("")
+                    }
+                    val imgReq = remember(preview.thumbnailUrl, origin) {
+                        coil.request.ImageRequest.Builder(context)
+                            .data(preview.thumbnailUrl)
+                            .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                            .apply { if (origin.isNotBlank()) addHeader("Referer", origin) }
+                            .crossfade(true)
+                            .build()
+                    }
                     AsyncImage(
-                        model = preview.thumbnailUrl,
+                        model = imgReq,
                         contentDescription = preview.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(width = 72.dp, height = 48.dp)
+                            .size(width = 78.dp, height = 54.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(p.dialogBg)
                     )
                 } else {
                     Box(
                         modifier = Modifier
-                            .size(width = 72.dp, height = 48.dp)
+                            .size(width = 78.dp, height = 54.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(p.dialogBg),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Outlined.PlayArrow, null, tint = AppColors.Aqua)
+                        if (loading) {
+                            CircularProgressIndicator(
+                                color = AppColors.Aqua,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else {
+                            Icon(Icons.Outlined.PlayArrow, null, tint = AppColors.Aqua)
+                        }
                     }
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = preview.title,
+                        text = if (loading && preview.title.startsWith("Fetching")) "Getting title & cover…" else preview.title,
                         color = AppColors.TextPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -139,11 +162,15 @@ fun DownloadSheetContent(
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = listOfNotNull(
-                            UrlHelper.platformLabel(preview.url),
+                            preview.uploader.takeIf { it.isNotBlank() && !it.equals(UrlHelper.platformLabel(preview.url), true) }
+                                ?.let { "@${it.removePrefix("@")}" }
+                                ?: UrlHelper.platformLabel(preview.url),
                             if (preview.durationSec > 0) formatDuration(preview.durationSec) else null
                         ).joinToString(" · "),
                         color = AppColors.TextSecondary,
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
