@@ -80,13 +80,18 @@ object DownloadEngine {
     }
 
     suspend fun deleteSavedFile(context: Context, file: File): Boolean = withContext(Dispatchers.IO) {
+        val path = file.absolutePath
         val ok = runCatching { file.delete() }.getOrDefault(false)
         if (ok) {
-            runCatching { MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), null, null) }
-            _tasks.update { list -> list.filterNot { it.outputPath == file.absolutePath } }
+            VaultManager.removeFromGallery(context, path)
+            _tasks.update { list -> list.filterNot { it.outputPath == path } }
             refreshSavedFiles()
         }
         ok
+    }
+
+    fun hideTaskForFile(filePath: String) {
+        _tasks.update { list -> list.filterNot { it.outputPath == filePath } }
     }
 
     fun defaultQuickOptions(durationSec: Long = 180L): List<FormatOption> {
@@ -307,7 +312,7 @@ object DownloadEngine {
                 )
                 val sizeStr = com.soundid.saver.data.formatBytes(rawFile.length())
                 val durStr = if (check.durationMs > 0L) com.soundid.saver.data.formatDuration(check.durationMs / 1000L) else ""
-                val detail = listOfNotNull(durStr.takeIf { it.isNotBlank() }, sizeStr, "Tap to play").joinToString(" · ")
+                val detail = listOfNotNull(durStr.takeIf { it.isNotBlank() }, sizeStr, "Play").joinToString(" · ")
                 updateTask(task.id) {
                     it.copy(
                         status = DownloadStatus.COMPLETED,

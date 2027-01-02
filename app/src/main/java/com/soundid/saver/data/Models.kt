@@ -99,6 +99,21 @@ data class SavedMediaItem(
     val isCorrupt: Boolean
 )
 
+data class VaultEntry(
+    val id: String,
+    val displayName: String,
+    val ext: String,
+    val vaultPath: String,
+    val originalPath: String,
+    val kind: MediaKind,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val durationMs: Long,
+    val width: Int,
+    val height: Int,
+    val movedAtMs: Long
+)
+
 fun formatBytes(bytes: Long): String {
     if (bytes <= 0L) return "0 B"
     val kb = 1024.0

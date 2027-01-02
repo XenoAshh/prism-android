@@ -46,10 +46,12 @@ fun SettingsScreen(
     settings: UserSettings,
     junkBytes: Long,
     largeBytes: Long,
+    vaultCount: Int,
     updatingEngine: Boolean,
     onUpdateSettings: ((UserSettings) -> UserSettings) -> Unit,
     onUpdateEngine: () -> Unit,
-    onOpenJunkCleaner: () -> Unit
+    onOpenJunkCleaner: () -> Unit,
+    onOpenVault: () -> Unit
 ) {
     val context = LocalContext.current
     val p = LocalAppPalette.current
@@ -109,6 +111,50 @@ fun SettingsScreen(
                         modifier = Modifier.weight(1f)
                     ) {
                         onUpdateSettings { it.copy(themeMode = AppThemeMode.BLACK) }
+                    }
+                }
+            }
+        }
+
+        // Private Vault (password + fingerprint locked storage hidden from Gallery)
+        item {
+            GlassBentoCard(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onOpenVault
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(p.accent.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Outlined.Lock, null, tint = p.accent, modifier = Modifier.size(22.dp))
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Private Vault", color = AppColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (settings.vaultPinHash.isBlank()) "Hide videos & MP3s from Gallery"
+                            else "Password & fingerprint protected",
+                            color = AppColors.TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0x24FFFFFF))
+                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (settings.vaultPinHash.isBlank()) "Set up" else "$vaultCount hidden",
+                            color = AppColors.TextPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }
@@ -178,6 +224,15 @@ fun SettingsScreen(
                     checked = settings.embedMetadata,
                     onToggle = { onUpdateSettings { s -> s.copy(embedMetadata = !s.embedMetadata) } }
                 )
+                if (settings.hiddenHistoryPaths.isNotEmpty()) {
+                    HorizontalDivider(color = AppColors.Divider)
+                    SettingNavRow(
+                        icon = Icons.Outlined.Visibility,
+                        title = "Restore hidden history",
+                        trailingText = "${settings.hiddenHistoryPaths.size} hidden",
+                        onClick = { onUpdateSettings { it.copy(hiddenHistoryPaths = emptySet()) } }
+                    )
+                }
                 HorizontalDivider(color = AppColors.Divider)
                 SettingNavRow(
                     icon = Icons.Outlined.SystemUpdate,

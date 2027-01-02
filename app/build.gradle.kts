@@ -12,8 +12,8 @@ android {
         applicationId = "com.soundid.saver"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "3.6.0"
+        versionCode = 18
+        versionName = "3.7.0"
 
         ndk {
             // Optimized for Nothing Phone (3a) Lite (Dimensity 7300 Pro, arm64-v8a) & modern Android phones
@@ -86,4 +86,7 @@ dependencies {
     // Jetpack Media3 ExoPlayer for smooth in-app video & audio playback
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
+
+    // AndroidX Biometric for Fingerprint / Face unlock in Private Vault
+    implementation("androidx.biometric:biometric:1.1.0")
 }

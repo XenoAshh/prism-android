@@ -50,12 +50,28 @@ import java.io.File
 @Composable
 fun MediaPlayerDialog(
     item: SavedMediaItem,
+    inVault: Boolean = false,
+    onRestore: (() -> Unit)? = null,
     onDelete: (File) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val p = LocalAppPalette.current
     var playbackError by remember(item.file.absolutePath) { mutableStateOf<String?>(null) }
+
+    // Block screenshots & Recents previews while playing private Vault media
+    val view = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(inVault, view) {
+        val dialogWindow = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+        if (inVault && dialogWindow != null) {
+            dialogWindow.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        onDispose {
+            if (inVault && dialogWindow != null) {
+                dialogWindow.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
 
     val exoPlayer = remember(item.file.absolutePath) {
         ExoPlayer.Builder(context).build().apply {
@@ -296,27 +312,44 @@ fun MediaPlayerDialog(
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    OutlinedButton(
-                        onClick = { shareFile() },
-                        modifier = Modifier.weight(1f).height(46.dp),
-                        shape = CircleShape,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x44FFFFFF)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
-                    ) {
-                        Icon(Icons.Outlined.Share, null, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Share", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    OutlinedButton(
-                        onClick = { openExternal() },
-                        modifier = Modifier.weight(1f).height(46.dp),
-                        shape = CircleShape,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x44FFFFFF)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
-                    ) {
-                        Icon(Icons.Outlined.OpenInNew, null, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("External", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    if (inVault) {
+                        OutlinedButton(
+                            onClick = {
+                                onRestore?.invoke()
+                                onDismiss()
+                            },
+                            modifier = Modifier.weight(1f).height(46.dp),
+                            shape = CircleShape,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x44FFFFFF)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                        ) {
+                            Icon(Icons.Outlined.LockOpen, null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Restore to Downloads", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { shareFile() },
+                            modifier = Modifier.weight(1f).height(46.dp),
+                            shape = CircleShape,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x44FFFFFF)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                        ) {
+                            Icon(Icons.Outlined.Share, null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Share", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        OutlinedButton(
+                            onClick = { openExternal() },
+                            modifier = Modifier.weight(1f).height(46.dp),
+                            shape = CircleShape,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x44FFFFFF)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                        ) {
+                            Icon(Icons.Outlined.OpenInNew, null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("External", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                     IconButton(
                         onClick = {

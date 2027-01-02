@@ -27,7 +27,7 @@ jobs:
 
       - name: Prepare Release Assets (APK + Open Source archive)
         run: |
-          TAG="v3.6.0"
+          TAG="v3.7.0"
           mkdir -p release-assets
           cp app/build/outputs/apk/release/*.apk "release-assets/Prism-${TAG}-arm64.apk"
           git archive --format=zip --prefix="prism-android-${TAG}/" -o "release-assets/Prism-${TAG}-source.zip" HEAD
@@ -36,39 +36,38 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Prism-v3.6.0-arm64-release
-          path: release-assets/Prism-v3.6.0-arm64.apk
+          name: Prism-v3.7.0-arm64-release
+          path: release-assets/Prism-v3.7.0-arm64.apk
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v3.6.0"
+          TAG="v3.7.0"
           cat <<'EOF' > /tmp/release-notes.md
-          **Prism v3.6.0** — **In-App Video/Audio Player, Zero Corrupt 0:00 Downloads & WebView Stream Sniffer**
+          **Prism v3.7.0** — **Private Vault (Password + Fingerprint), Hidden from Gallery & 3-Option File Menu**
 
-          ### What's New & Fixed
-          - **Fixed Corrupt `0:00` Downloads (`MediaValidator.kt`)**:
-            - Reproduced the exact Instagram bug: mirrors occasionally serve `image/jpeg` thumbnails or HTML pages under HTTP 200/206 (`eeinstagram.com` returned a 298 KB JPEG for `/videos/DfcUpmgsQZ6/1?audio=1`, and `kkinstagram.com` returned HTML under Chrome UA).
-            - Every download now strictly validates `Content-Type` (rejecting `image/*`, `text/html`, JSON), real media magic bytes (`ftyp`, EBML, MP3/ID3, Ogg, FLAC), byte completeness (no truncated saves), and Android `MediaMetadataRetriever` duration/track checks (with lossless `libffmpeg.so -c copy -movflags +faststart` repair when needed).
-            - Failed or unreadable files are automatically deleted and never reported as "Saved". Fixed `findNewFile()` so it never falsely picks up old files, and added explicit MIME types for `MediaScannerConnection`.
-          - **Instagram Mirror Upgrade (`InstagramFetcher.kt`)**:
-            - Probes `kkinstagram.com` with `Discordbot/2.0` UA (redirects directly to real `fbcdn.net` MP4s), resolves `<base href>` relative URLs on `n.zzinstagram.com` / `eeinstagram.com`, skips `width=0 / height=0` stubs, and rejects redirect loops / JPEGs before downloading.
-          - **Built-in Media3 ExoPlayer & Saved Library (`MediaPlayerDialog.kt`)**:
-            - Tap any completed download or saved file under **Saved in Downloads** to play video or audio directly inside Prism with scrubbing, **Share** (`FileProvider`), **Open external**, and **Delete** controls.
-            - Displays real video thumbnails, resolution, size, and duration — and flags any older corrupt `0:00` file for one-tap cleanup.
-          - **Universal Website Downloads Fixed (`WebViewMediaSniffer.kt` + `DownloadEngine.kt`)**:
-            - Direct scraper now tries **all** extracted candidate streams with relative URL resolution, JS unescaping, and cookie forwarding.
-            - Added live progress reporting to `libffmpeg.so` HLS (`.m3u8` / `.mpd`) downloads so they no longer look stuck on `"Trying direct stream…"`.
-            - Added a headless on-device Chromium `WebView` media sniffer fallback (`shouldInterceptRequest` + DOM resource probe, same pattern as Pull/1DM) for JavaScript-heavy websites and tough Reels.
+          ### What's New
+          - **Private Vault (`VaultManager.kt` + `VaultScreen.kt`)**:
+            - Lock any downloaded MP4 or MP3 inside Prism's sandboxed internal storage (`filesDir/prism_vault/` + `.nomedia`), completely invisible to Gallery, Google Photos, and other apps.
+            - Set up a Password/PIN (salted SHA-256 hash) with optional **Fingerprint / Face unlock** (`BiometricPrompt`).
+            - Auto-locks when leaving the Vault or backgrounding Prism, and sets `FLAG_SECURE` so screenshots and Recents previews stay blank while viewing or playing Vault media.
+            - Play private files directly inside Prism's Media3 ExoPlayer, **Restore to Downloads** (reappears in Gallery immediately), or permanently **Delete**.
+          - **3-Option File Menu on Downloads & Queue**:
+            - Replaced the single trash icon with a sleek 3-dot menu offering:
+              1. **Move to Vault** — hides from Gallery and moves into your locked Vault.
+              2. **Remove from history** — keeps the file safe on your device while hiding it from Prism's list (restorable in Settings → Restore hidden history).
+              3. **Delete** *(red)* — permanently deletes from your device and removes it from Gallery / MediaStore immediately.
+          - **Smarter Video Thumbnails & Cleaner Queue Cards**:
+            - Samples brighter frames (`15%` / `35%`) when a video opens on a dark/black frame, and keeps completed Queue metadata cleanly on one line.
 
           ### Assets
-          - **Prism-v3.6.0-arm64.apk** — Installable Android APK (`arm64-v8a`, Android 8.0+)
-          - **Prism-v3.6.0-source.zip** — Complete open-source archive
+          - **Prism-v3.7.0-arm64.apk** — Installable Android APK (`arm64-v8a`, Android 8.0+)
+          - **Prism-v3.7.0-source.zip** — Complete open-source archive
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
             gh release edit "$TAG" --notes-file /tmp/release-notes.md
           else
-            gh release create "$TAG" release-assets/* --title "Prism v3.6.0 — In-App Player, Fixed 0:00 Reels & WebView Sniffer" --notes-file /tmp/release-notes.md --latest
+            gh release create "$TAG" release-assets/* --title "Prism v3.7.0 — Private Vault & 3-Option File Menu" --notes-file /tmp/release-notes.md --latest
           fi

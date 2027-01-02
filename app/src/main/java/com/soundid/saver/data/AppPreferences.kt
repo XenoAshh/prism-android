@@ -37,7 +37,10 @@ data class UserSettings(
     val auddApiKey: String = "",
     val acrHost: String = "",
     val acrAccessKey: String = "",
-    val acrAccessSecret: String = ""
+    val acrAccessSecret: String = "",
+    val vaultPinHash: String = "",
+    val vaultBiometricEnabled: Boolean = true,
+    val hiddenHistoryPaths: Set<String> = emptySet()
 )
 
 class AppPreferences(private val context: Context) {
@@ -58,6 +61,9 @@ class AppPreferences(private val context: Context) {
         val ACR_HOST = stringPreferencesKey("acr_host")
         val ACR_KEY = stringPreferencesKey("acr_key")
         val ACR_SECRET = stringPreferencesKey("acr_secret")
+        val VAULT_PIN_HASH = stringPreferencesKey("vault_pin_hash")
+        val VAULT_BIOMETRIC = booleanPreferencesKey("vault_biometric")
+        val HIDDEN_HISTORY = androidx.datastore.preferences.core.stringSetPreferencesKey("hidden_history")
     }
 
     private fun read(p: androidx.datastore.preferences.core.Preferences) = UserSettings(
@@ -76,7 +82,10 @@ class AppPreferences(private val context: Context) {
         auddApiKey = p[Keys.AUDD_KEY] ?: "",
         acrHost = p[Keys.ACR_HOST] ?: "",
         acrAccessKey = p[Keys.ACR_KEY] ?: "",
-        acrAccessSecret = p[Keys.ACR_SECRET] ?: ""
+        acrAccessSecret = p[Keys.ACR_SECRET] ?: "",
+        vaultPinHash = p[Keys.VAULT_PIN_HASH] ?: "",
+        vaultBiometricEnabled = p[Keys.VAULT_BIOMETRIC] ?: true,
+        hiddenHistoryPaths = p[Keys.HIDDEN_HISTORY] ?: emptySet()
     )
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { read(it) }
@@ -100,6 +109,9 @@ class AppPreferences(private val context: Context) {
             p[Keys.ACR_HOST] = next.acrHost.trim()
             p[Keys.ACR_KEY] = next.acrAccessKey.trim()
             p[Keys.ACR_SECRET] = next.acrAccessSecret.trim()
+            p[Keys.VAULT_PIN_HASH] = next.vaultPinHash
+            p[Keys.VAULT_BIOMETRIC] = next.vaultBiometricEnabled
+            p[Keys.HIDDEN_HISTORY] = next.hiddenHistoryPaths
         }
     }
 }

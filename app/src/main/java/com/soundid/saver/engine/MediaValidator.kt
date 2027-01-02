@@ -280,21 +280,62 @@ object MediaValidator {
         return try {
             mmr.setDataSource(file.absolutePath)
             val durationMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            val timeUs = if (durationMs > 2000L) 1_000_000L else 0L
-            val frame = mmr.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return null
-            if (frame.width > maxWidth && frame.width > 0) {
-                val ratio = maxWidth.toFloat() / frame.width.toFloat()
-                val h = (frame.height * ratio).toInt().coerceAtLeast(1)
-                val scaled = Bitmap.createScaledBitmap(frame, maxWidth, h, true)
-                if (scaled != frame) frame.recycle()
+            val candidates = if (durationMs > 3000L) {
+                listOf((durationMs * 150L), (durationMs * 350L), 1_000_000L)
+            } else if (durationMs > 800L) {
+                listOf(durationMs * 500L, 0L)
+            } else {
+                listOf(0L)
+            }
+            var chosen: Bitmap? = null
+            for (timeUs in candidates) {
+                val frame = mmr.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: continue
+                if (chosen == null) chosen = frame
+                if (!isMostlyBlack(frame)) {
+                    if (chosen !== frame) chosen.recycle()
+                    chosen = frame
+                    break
+                } else if (chosen !== frame) {
+                    frame.recycle()
+                }
+            }
+            val finalFrame = chosen ?: return null
+            if (finalFrame.width > maxWidth && finalFrame.width > 0) {
+                val ratio = maxWidth.toFloat() / finalFrame.width.toFloat()
+                val h = (finalFrame.height * ratio).toInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(finalFrame, maxWidth, h, true)
+                if (scaled != finalFrame) finalFrame.recycle()
                 scaled
             } else {
-                frame
+                finalFrame
             }
         } catch (_: Exception) {
             null
         } finally {
             runCatching { mmr.release() }
         }
+    }
+
+    private fun isMostlyBlack(bmp: Bitmap): Boolean {
+        val w = bmp.width
+        val h = bmp.height
+        if (w < 8 || h < 8) return false
+        var bright = 0
+        var total = 0
+        val stepX = (w / 8).coerceAtLeast(1)
+        val stepY = (h / 8).coerceAtLeast(1)
+        var y = stepY / 2
+        while (y < h) {
+            var x = stepX / 2
+            while (x < w) {
+                val c = bmp.getPixel(x, y)
+                val lum = ((c shr 16) and 0xFF) * 3 + ((c shr 8) and 0xFF) * 6 + (c and 0xFF)
+                if (lum > 180) bright++
+                total++
+                x += stepX
+            }
+            y += stepY
+        }
+        return total > 0 && bright.toFloat() / total.toFloat() < 0.12f
     }
 }

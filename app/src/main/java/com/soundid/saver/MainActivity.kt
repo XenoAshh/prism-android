@@ -16,6 +16,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -61,6 +65,7 @@ import com.soundid.saver.engine.JunkCleaner
 import com.soundid.saver.engine.MediaValidator
 import com.soundid.saver.engine.MusicRecognizer
 import com.soundid.saver.engine.UrlHelper
+import com.soundid.saver.engine.VaultManager
 import com.soundid.saver.service.DownloadService
 import com.soundid.saver.ui.*
 import kotlinx.coroutines.Dispatchers
@@ -70,7 +75,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -103,14 +108,34 @@ private fun MainApp(initialMusicUrl: String) {
     val prefs = remember { AppPreferences(context) }
     val settings by prefs.settingsFlow.collectAsState(initial = UserSettings())
     val tasks by DownloadEngine.tasks.collectAsState()
-    val savedFiles by DownloadEngine.savedFiles.collectAsState()
+    val allSavedFiles by DownloadEngine.savedFiles.collectAsState()
+    val vaultEntries by VaultManager.entries.collectAsState()
+    val savedFiles = remember(allSavedFiles, settings.hiddenHistoryPaths) {
+        allSavedFiles.filter { it.file.absolutePath !in settings.hiddenHistoryPaths }
+    }
     val engineReady by app.engineReady.collectAsState()
 
     var tab by remember { mutableStateOf(if (initialMusicUrl.isNotBlank()) Tab.MUSIC_ID else Tab.DOWNLOAD) }
     var showJunkScreen by remember { mutableStateOf(false) }
+    var showVaultScreen by remember { mutableStateOf(false) }
+    var vaultUnlocked by remember { mutableStateOf(false) }
     var crashLogText by remember { mutableStateOf<String?>(null) }
     var playingItem by remember { mutableStateOf<SavedMediaItem?>(null) }
+    var playingVaultEntry by remember { mutableStateOf<VaultEntry?>(null) }
     val thumbCache = remember { LruCache<String, Bitmap>(24) }
+
+    // Auto-lock Private Vault whenever the app moves to the background
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                vaultUnlocked = false
+                playingVaultEntry = null
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Download state
     var dlUrl by remember { mutableStateOf("") }
@@ -144,6 +169,7 @@ private fun MainApp(initialMusicUrl: String) {
             runCatching { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
         }
         runCatching { DownloadEngine.refreshSavedFiles() }
+        runCatching { VaultManager.refresh(context) }
         junkScanning = true
         junkCategories = runCatching { JunkCleaner.scan(context) }.getOrDefault(emptyList())
         junkScanning = false
@@ -218,11 +244,114 @@ private fun MainApp(initialMusicUrl: String) {
         }
     }
 
+    fun moveFileToVault(file: File, displayName: String) {
+        if (settings.vaultPinHash.isBlank()) {
+            showVaultScreen = true
+            Toast.makeText(context, "Set a Vault password first, then move files in", Toast.LENGTH_SHORT).show()
+            return
+        }
+        scope.launch {
+            val res = VaultManager.moveToVault(context, file)
+            res.onSuccess {
+                DownloadEngine.hideTaskForFile(file.absolutePath)
+                DownloadEngine.refreshSavedFiles()
+                Toast.makeText(context, "Moved \"$displayName\" to Vault (hidden from Gallery)", Toast.LENGTH_SHORT).show()
+            }.onFailure { e ->
+                Toast.makeText(context, e.message ?: "Could not move to Vault", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun removeFileFromHistory(path: String) {
+        scope.launch {
+            prefs.update { it.copy(hiddenHistoryPaths = it.hiddenHistoryPaths + path) }
+            DownloadEngine.hideTaskForFile(path)
+            Toast.makeText(context, "Removed from history (file kept on device)", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun deleteFilePermanently(file: File, displayName: String) {
+        scope.launch {
+            val deleted = DownloadEngine.deleteSavedFile(context, file)
+            Toast.makeText(
+                context,
+                if (deleted) "Deleted $displayName" else "Could not delete file",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
     val totalJunkBytes = junkCategories.filter { it.id != "large" }.sumOf { it.totalBytes }
     val largeBytes = junkCategories.firstOrNull { it.id == "large" }?.totalBytes ?: 0L
 
     SoundIDTheme(themeMode = settings.themeMode) {
         val p = LocalAppPalette.current
+
+        if (showVaultScreen) {
+            VaultScreen(
+                entries = vaultEntries,
+                settings = settings,
+                unlocked = vaultUnlocked,
+                thumbCache = thumbCache,
+                onUnlocked = { vaultUnlocked = true },
+                onSavePin = { hash, bio ->
+                    scope.launch { prefs.update { it.copy(vaultPinHash = hash, vaultBiometricEnabled = bio) } }
+                },
+                onToggleBiometric = { enabled ->
+                    scope.launch { prefs.update { it.copy(vaultBiometricEnabled = enabled) } }
+                },
+                onPlayVaultEntry = { entry -> playingVaultEntry = entry },
+                onRestoreEntry = { entry ->
+                    scope.launch {
+                        VaultManager.restoreFromVault(context, entry)
+                            .onSuccess {
+                                DownloadEngine.refreshSavedFiles()
+                                Toast.makeText(context, "Restored to Downloads/SoundID", Toast.LENGTH_SHORT).show()
+                            }
+                            .onFailure {
+                                Toast.makeText(context, it.message ?: "Restore failed", Toast.LENGTH_SHORT).show()
+                            }
+                    }
+                },
+                onDeleteEntry = { entry ->
+                    scope.launch {
+                        val ok = VaultManager.deleteFromVault(context, entry)
+                        Toast.makeText(
+                            context,
+                            if (ok) "Deleted ${entry.displayName}" else "Could not delete",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                onLockAndBack = {
+                    vaultUnlocked = false
+                    showVaultScreen = false
+                }
+            )
+            playingVaultEntry?.let { entry ->
+                MediaPlayerDialog(
+                    item = VaultManager.toSavedMediaItem(entry),
+                    inVault = true,
+                    onRestore = {
+                        scope.launch {
+                            VaultManager.restoreFromVault(context, entry)
+                                .onSuccess {
+                                    DownloadEngine.refreshSavedFiles()
+                                    Toast.makeText(context, "Restored to Downloads/SoundID", Toast.LENGTH_SHORT).show()
+                                }
+                        }
+                    },
+                    onDelete = {
+                        scope.launch {
+                            VaultManager.deleteFromVault(context, entry)
+                            Toast.makeText(context, "Deleted ${entry.displayName}", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onDismiss = { playingVaultEntry = null }
+                )
+            }
+            return@SoundIDTheme
+        }
 
         if (showJunkScreen) {
             JunkCleanerScreen(
@@ -281,7 +410,7 @@ private fun MainApp(initialMusicUrl: String) {
                                 contentPadding = PaddingValues(top = 14.dp, bottom = 128.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                // Clean Minimal Brand Row (no status badge clutter)
+                                // Clean Minimal Brand Row + 1-tap Private Vault button
                                 item {
                                     Row(
                                         modifier = Modifier
@@ -298,9 +427,24 @@ private fun MainApp(initialMusicUrl: String) {
                                                 .border(1.dp, p.borderTop, RoundedCornerShape(13.dp))
                                         )
                                         Spacer(Modifier.width(12.dp))
-                                        Column {
+                                        Column(modifier = Modifier.weight(1f)) {
                                             Text("Prism", color = AppColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                                             Text("Video Saver · Song Finder", color = AppColors.TextSecondary, fontSize = 12.sp)
+                                        }
+                                        IconButton(
+                                            onClick = { showVaultScreen = true },
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0x1CFFFFFF))
+                                                .border(0.8.dp, p.borderTop.copy(alpha = 0.45f), CircleShape)
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Lock,
+                                                contentDescription = "Private Vault",
+                                                tint = p.accent,
+                                                modifier = Modifier.size(19.dp)
+                                            )
                                         }
                                     }
                                 }
@@ -380,6 +524,20 @@ private fun MainApp(initialMusicUrl: String) {
                                                 } else {
                                                     Toast.makeText(context, "File no longer exists", Toast.LENGTH_SHORT).show()
                                                 }
+                                            },
+                                            onMoveToVault = {
+                                                val path = task.outputPath ?: return@DownloadTaskCard
+                                                moveFileToVault(File(path), task.title)
+                                            },
+                                            onRemoveFromHistory = {
+                                                val path = task.outputPath
+                                                if (path != null) removeFileFromHistory(path)
+                                                else DownloadEngine.removeTask(task.id)
+                                            },
+                                            onDelete = {
+                                                val path = task.outputPath
+                                                if (path != null) deleteFilePermanently(File(path), task.title)
+                                                else DownloadEngine.removeTask(task.id)
                                             }
                                         )
                                     }
@@ -436,16 +594,9 @@ private fun MainApp(initialMusicUrl: String) {
                                             item = item,
                                             thumbCache = thumbCache,
                                             onPlay = { playingItem = item },
-                                            onDelete = {
-                                                scope.launch {
-                                                    val deleted = DownloadEngine.deleteSavedFile(context, item.file)
-                                                    Toast.makeText(
-                                                        context,
-                                                        if (deleted) "Deleted ${item.name}" else "Could not delete file",
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
-                                                }
-                                            }
+                                            onMoveToVault = { moveFileToVault(item.file, item.name) },
+                                            onRemoveFromHistory = { removeFileFromHistory(item.file.absolutePath) },
+                                            onDelete = { deleteFilePermanently(item.file, item.name) }
                                         )
                                     }
                                 }
@@ -474,6 +625,7 @@ private fun MainApp(initialMusicUrl: String) {
                             settings = settings,
                             junkBytes = totalJunkBytes,
                             largeBytes = largeBytes,
+                            vaultCount = vaultEntries.size,
                             updatingEngine = updatingEngine,
                             onUpdateSettings = { transform -> scope.launch { prefs.update(transform) } },
                             onUpdateEngine = {
@@ -495,6 +647,10 @@ private fun MainApp(initialMusicUrl: String) {
                                     junkCategories = runCatching { JunkCleaner.scan(context) }.getOrDefault(emptyList())
                                     junkScanning = false
                                 }
+                            },
+                            onOpenVault = {
+                                showVaultScreen = true
+                                scope.launch { VaultManager.refresh(context) }
                             }
                         )
                     }
@@ -716,10 +872,81 @@ private fun FloatingGlassBottomBar(
 }
 
 @Composable
+private fun FileOptionsMenuButton(
+    isCorrupt: Boolean = false,
+    showMoveToVault: Boolean = true,
+    onMoveToVault: () -> Unit,
+    onRemoveFromHistory: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val p = LocalAppPalette.current
+    var expanded by remember { mutableStateOf(false) }
+
+    Box {
+        IconButton(onClick = { expanded = true }, modifier = Modifier.size(34.dp)) {
+            Icon(
+                Icons.Outlined.MoreVert,
+                contentDescription = "Options",
+                tint = if (isCorrupt) AppColors.DangerCoral else AppColors.TextSecondary,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.background(p.dialogBg)
+        ) {
+            if (showMoveToVault && !isCorrupt) {
+                DropdownMenuItem(
+                    leadingIcon = {
+                        Icon(Icons.Outlined.Lock, null, tint = p.accent, modifier = Modifier.size(18.dp))
+                    },
+                    text = {
+                        Text("Move to Vault", color = AppColors.TextPrimary, fontSize = 13.sp)
+                    },
+                    onClick = {
+                        expanded = false
+                        onMoveToVault()
+                    }
+                )
+            }
+            DropdownMenuItem(
+                leadingIcon = {
+                    Icon(Icons.Outlined.VisibilityOff, null, tint = AppColors.TextSecondary, modifier = Modifier.size(18.dp))
+                },
+                text = {
+                    Text("Remove from history", color = AppColors.TextPrimary, fontSize = 13.sp)
+                },
+                onClick = {
+                    expanded = false
+                    onRemoveFromHistory()
+                }
+            )
+            HorizontalDivider(color = AppColors.Divider)
+            DropdownMenuItem(
+                leadingIcon = {
+                    Icon(Icons.Outlined.Delete, null, tint = AppColors.DangerCoral, modifier = Modifier.size(18.dp))
+                },
+                text = {
+                    Text("Delete", color = AppColors.DangerCoral, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                },
+                onClick = {
+                    expanded = false
+                    onDelete()
+                }
+            )
+        }
+    }
+}
+
+@Composable
 private fun DownloadTaskCard(
     task: DownloadTask,
     onCancel: () -> Unit,
-    onPlay: () -> Unit
+    onPlay: () -> Unit,
+    onMoveToVault: () -> Unit,
+    onRemoveFromHistory: () -> Unit,
+    onDelete: () -> Unit
 ) {
     val p = LocalAppPalette.current
     val isPlayable = task.status == DownloadStatus.COMPLETED && !task.outputPath.isNullOrBlank()
@@ -765,7 +992,7 @@ private fun DownloadTaskCard(
                     "${task.option.label} · ${task.statusLine}",
                     color = statusColor,
                     fontSize = 11.sp,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -773,6 +1000,14 @@ private fun DownloadTaskCard(
                 IconButton(onClick = onCancel, modifier = Modifier.size(30.dp)) {
                     Icon(Icons.Outlined.Close, contentDescription = "Cancel", tint = AppColors.TextSecondary, modifier = Modifier.size(18.dp))
                 }
+            } else {
+                FileOptionsMenuButton(
+                    isCorrupt = false,
+                    showMoveToVault = isPlayable,
+                    onMoveToVault = onMoveToVault,
+                    onRemoveFromHistory = onRemoveFromHistory,
+                    onDelete = onDelete
+                )
             }
         }
         if (task.status == DownloadStatus.RUNNING) {
@@ -795,6 +1030,8 @@ private fun SavedMediaCard(
     item: SavedMediaItem,
     thumbCache: LruCache<String, Bitmap>,
     onPlay: () -> Unit,
+    onMoveToVault: () -> Unit,
+    onRemoveFromHistory: () -> Unit,
     onDelete: () -> Unit
 ) {
     val p = LocalAppPalette.current
@@ -905,15 +1142,15 @@ private fun SavedMediaCard(
                 )
             }
 
-            IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
-                Icon(
-                    Icons.Outlined.DeleteOutline,
-                    contentDescription = "Delete",
-                    tint = if (item.isCorrupt) AppColors.DangerCoral else AppColors.TextMuted,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
+            FileOptionsMenuButton(
+                isCorrupt = item.isCorrupt,
+                showMoveToVault = !item.isCorrupt,
+                onMoveToVault = onMoveToVault,
+                onRemoveFromHistory = onRemoveFromHistory,
+                onDelete = onDelete
+            )
         }
     }
 }
+
 
