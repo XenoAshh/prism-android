@@ -230,7 +230,7 @@ object InstagramFetcher {
     /**
      * Probes a candidate URL with a tiny byte range and strictly verifies:
      * - No redirect loop (e.g., fxig.seria.moe 302 Location: &dl=1)
-     * - Content-Type is NOT image/*, text/*, html, or json
+     * - Content-Type is NOT image, text, html, or json
      * - Actual leading bytes are valid media container magic (e.g., ftyp/EBML), NEVER JPEG/HTML!
      * Returns the final resolved HTTP URL if valid, or null otherwise.
      */
