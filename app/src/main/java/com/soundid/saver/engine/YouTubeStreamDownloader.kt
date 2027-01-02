@@ -548,7 +548,16 @@ object YouTubeStreamDownloader {
     }
 
     /** Runs libffmpeg.so with the EXACT youtubedl-android LD_LIBRARY_PATH + SSL_CERT_FILE. */
-    internal fun runFfmpeg(context: Context, args: List<String>, outFile: File): Boolean {
+    internal fun runFfmpeg(context: Context, args: List<String>, outFile: File): Boolean =
+        runFfmpeg(context, args, outFile, cancelled = { false }, onProgress = null)
+
+    internal fun runFfmpeg(
+        context: Context,
+        args: List<String>,
+        outFile: File,
+        cancelled: () -> Boolean,
+        onProgress: ((Float, String) -> Unit)? = null
+    ): Boolean {
         val nativeDir = context.applicationInfo.nativeLibraryDir
         val ffmpegBin = File(nativeDir, "libffmpeg.so")
         if (!ffmpegBin.exists()) return false
@@ -560,13 +569,65 @@ object YouTubeStreamDownloader {
             nativeDir
         ).joinToString(":")
         val certPem = File(packages, "python/usr/etc/tls/cert.pem")
+        val durRegex = Regex("Duration:\\s*(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)")
+        val timeRegex = Regex("time=(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)")
+
         return runCatching {
             val pb = ProcessBuilder(listOf(ffmpegBin.absolutePath) + args).redirectErrorStream(true)
             val env = pb.environment()
             env["LD_LIBRARY_PATH"] = ldPath
             if (certPem.exists()) env["SSL_CERT_FILE"] = certPem.absolutePath
             val p = pb.start()
-            p.inputStream.bufferedReader().readText()
+
+            var durationSec = 0.0
+            var lastReportMs = 0L
+            val reader = p.inputStream.bufferedReader()
+            val buf = CharArray(512)
+            val lineAcc = StringBuilder()
+
+            while (true) {
+                if (cancelled()) {
+                    p.destroy()
+                    runCatching { outFile.delete() }
+                    return@runCatching false
+                }
+                val n = reader.read(buf)
+                if (n < 0) break
+                for (i in 0 until n) {
+                    val c = buf[i]
+                    if (c == '\r' || c == '\n') {
+                        val line = lineAcc.toString()
+                        lineAcc.setLength(0)
+                        if (onProgress != null && line.isNotEmpty()) {
+                            if (durationSec <= 0.0) {
+                                durRegex.find(line)?.let { m ->
+                                    durationSec = m.groupValues[1].toDouble() * 3600.0 +
+                                        m.groupValues[2].toDouble() * 60.0 +
+                                        m.groupValues[3].toDouble()
+                                }
+                            }
+                            timeRegex.find(line)?.let { m ->
+                                val now = System.currentTimeMillis()
+                                if (now - lastReportMs >= 250L) {
+                                    lastReportMs = now
+                                    val curSec = m.groupValues[1].toDouble() * 3600.0 +
+                                        m.groupValues[2].toDouble() * 60.0 +
+                                        m.groupValues[3].toDouble()
+                                    if (durationSec > 1.0) {
+                                        val frac = (curSec / durationSec).toFloat().coerceIn(0f, 0.99f)
+                                        val pct = (frac * 100f).toInt().coerceIn(0, 99)
+                                        onProgress(frac, "Saving stream… $pct%")
+                                    } else {
+                                        onProgress(0.4f, "Saving stream… ${curSec.toInt()}s")
+                                    }
+                                }
+                            }
+                        }
+                    } else if (lineAcc.length < 400) {
+                        lineAcc.append(c)
+                    }
+                }
+            }
             p.waitFor() == 0 && outFile.exists() && outFile.length() > 4096L
         }.getOrDefault(false)
     }

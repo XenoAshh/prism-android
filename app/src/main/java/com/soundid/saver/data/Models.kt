@@ -86,6 +86,19 @@ data class JunkCategory(
     val allSelected: Boolean get() = items.isNotEmpty() && items.all { it.selected }
 }
 
+data class SavedMediaItem(
+    val file: File,
+    val name: String,
+    val kind: MediaKind,
+    val sizeBytes: Long,
+    val durationMs: Long,
+    val width: Int,
+    val height: Int,
+    val mimeType: String,
+    val lastModifiedMs: Long,
+    val isCorrupt: Boolean
+)
+
 fun formatBytes(bytes: Long): String {
     if (bytes <= 0L) return "0 B"
     val kb = 1024.0

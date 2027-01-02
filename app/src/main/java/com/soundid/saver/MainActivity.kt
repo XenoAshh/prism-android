@@ -4,9 +4,11 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
+import android.util.LruCache
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -41,8 +43,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -54,12 +58,15 @@ import androidx.compose.ui.unit.sp
 import com.soundid.saver.data.*
 import com.soundid.saver.engine.DownloadEngine
 import com.soundid.saver.engine.JunkCleaner
+import com.soundid.saver.engine.MediaValidator
 import com.soundid.saver.engine.MusicRecognizer
 import com.soundid.saver.engine.UrlHelper
 import com.soundid.saver.service.DownloadService
 import com.soundid.saver.ui.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
@@ -96,11 +103,14 @@ private fun MainApp(initialMusicUrl: String) {
     val prefs = remember { AppPreferences(context) }
     val settings by prefs.settingsFlow.collectAsState(initial = UserSettings())
     val tasks by DownloadEngine.tasks.collectAsState()
+    val savedFiles by DownloadEngine.savedFiles.collectAsState()
     val engineReady by app.engineReady.collectAsState()
 
     var tab by remember { mutableStateOf(if (initialMusicUrl.isNotBlank()) Tab.MUSIC_ID else Tab.DOWNLOAD) }
     var showJunkScreen by remember { mutableStateOf(false) }
     var crashLogText by remember { mutableStateOf<String?>(null) }
+    var playingItem by remember { mutableStateOf<SavedMediaItem?>(null) }
+    val thumbCache = remember { LruCache<String, Bitmap>(24) }
 
     // Download state
     var dlUrl by remember { mutableStateOf("") }
@@ -133,6 +143,7 @@ private fun MainApp(initialMusicUrl: String) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             runCatching { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
         }
+        runCatching { DownloadEngine.refreshSavedFiles() }
         junkScanning = true
         junkCategories = runCatching { JunkCleaner.scan(context) }.getOrDefault(emptyList())
         junkScanning = false
@@ -343,18 +354,66 @@ private fun MainApp(initialMusicUrl: String) {
                                     }
                                 }
 
-                                // Queue / History Header
-                                item {
-                                    Text(
-                                        text = "Downloads (${tasks.size})",
-                                        color = AppColors.TextSecondary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                                    )
+                                // Active & Recent Queue
+                                if (tasks.isNotEmpty()) {
+                                    item {
+                                        Text(
+                                            text = "Queue (${tasks.size})",
+                                            color = AppColors.TextSecondary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    items(tasks, key = { it.id }) { task ->
+                                        DownloadTaskCard(
+                                            task = task,
+                                            onCancel = { DownloadEngine.cancelTask(task.id) },
+                                            onPlay = {
+                                                val path = task.outputPath ?: return@DownloadTaskCard
+                                                val f = File(path)
+                                                if (f.exists()) {
+                                                    scope.launch {
+                                                        val item = withContext(Dispatchers.IO) { MediaValidator.inspectSavedFile(f) }
+                                                        playingItem = item
+                                                    }
+                                                } else {
+                                                    Toast.makeText(context, "File no longer exists", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        )
+                                    }
                                 }
 
-                                if (tasks.isEmpty()) {
+                                // Saved Library (persists across restarts; plays directly in Prism)
+                                item {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "Saved in Downloads (${savedFiles.size})",
+                                            color = AppColors.TextSecondary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Refresh",
+                                            color = p.accent,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .clickable { scope.launch { DownloadEngine.refreshSavedFiles() } }
+                                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+
+                                if (savedFiles.isEmpty() && tasks.isEmpty()) {
                                     item {
                                         GlassBentoCard(modifier = Modifier.fillMaxWidth()) {
                                             Row(
@@ -363,7 +422,7 @@ private fun MainApp(initialMusicUrl: String) {
                                             ) {
                                                 Icon(Icons.Outlined.IosShare, null, tint = p.accent, modifier = Modifier.size(22.dp))
                                                 Text(
-                                                    "Tap Share → Prism inside YouTube, Instagram, or Chrome for the instant popup sheet.",
+                                                    "Tap Share → Prism inside YouTube, Instagram, or Chrome for the instant popup sheet. Saved videos play right here.",
                                                     color = AppColors.TextSecondary,
                                                     fontSize = 12.sp,
                                                     lineHeight = 17.sp
@@ -372,8 +431,22 @@ private fun MainApp(initialMusicUrl: String) {
                                         }
                                     }
                                 } else {
-                                    items(tasks, key = { it.id }) { task ->
-                                        DownloadTaskCard(task) { DownloadEngine.cancelTask(task.id) }
+                                    items(savedFiles, key = { it.file.absolutePath }) { item ->
+                                        SavedMediaCard(
+                                            item = item,
+                                            thumbCache = thumbCache,
+                                            onPlay = { playingItem = item },
+                                            onDelete = {
+                                                scope.launch {
+                                                    val deleted = DownloadEngine.deleteSavedFile(context, item.file)
+                                                    Toast.makeText(
+                                                        context,
+                                                        if (deleted) "Deleted ${item.name}" else "Could not delete file",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -432,7 +505,9 @@ private fun MainApp(initialMusicUrl: String) {
                     current = tab,
                     onSelect = { next ->
                         tab = next
-                        if (next == Tab.SETTINGS) {
+                        if (next == Tab.DOWNLOAD) {
+                            scope.launch { DownloadEngine.refreshSavedFiles() }
+                        } else if (next == Tab.SETTINGS) {
                             scope.launch { junkCategories = runCatching { JunkCleaner.scan(context) }.getOrDefault(emptyList()) }
                         }
                     },
@@ -476,6 +551,23 @@ private fun MainApp(initialMusicUrl: String) {
                     onDismiss = { sheetPreview = null }
                 )
             }
+        }
+
+        playingItem?.let { item ->
+            MediaPlayerDialog(
+                item = item,
+                onDelete = { f ->
+                    scope.launch {
+                        val deleted = DownloadEngine.deleteSavedFile(context, f)
+                        Toast.makeText(
+                            context,
+                            if (deleted) "Deleted ${item.name}" else "Could not delete file",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                onDismiss = { playingItem = null }
+            )
         }
 
         crashLogText?.let { trace ->
@@ -624,28 +716,58 @@ private fun FloatingGlassBottomBar(
 }
 
 @Composable
-private fun DownloadTaskCard(task: DownloadTask, onCancel: () -> Unit) {
+private fun DownloadTaskCard(
+    task: DownloadTask,
+    onCancel: () -> Unit,
+    onPlay: () -> Unit
+) {
     val p = LocalAppPalette.current
-    GlassBentoCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp, contentPadding = PaddingValues(14.dp)) {
+    val isPlayable = task.status == DownloadStatus.COMPLETED && !task.outputPath.isNullOrBlank()
+    val statusColor = when (task.status) {
+        DownloadStatus.FAILED -> AppColors.DangerCoral
+        DownloadStatus.COMPLETED -> AppColors.SuccessMint
+        else -> AppColors.TextSecondary
+    }
+    GlassBentoCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (isPlayable) Modifier.clickable { onPlay() } else Modifier),
+        cornerRadius = 18.dp,
+        contentPadding = PaddingValues(14.dp)
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(40.dp)
                     .clip(RoundedCornerShape(11.dp))
-                    .background(p.accent.copy(alpha = 0.16f)),
+                    .background(
+                        if (task.status == DownloadStatus.FAILED) AppColors.DangerCoral.copy(alpha = 0.16f)
+                        else p.accent.copy(alpha = 0.16f)
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (task.option.kind == MediaKind.AUDIO) Icons.Outlined.MusicNote else Icons.Outlined.SmartDisplay,
+                    imageVector = when {
+                        task.status == DownloadStatus.FAILED -> Icons.Outlined.ErrorOutline
+                        isPlayable -> Icons.Outlined.PlayArrow
+                        task.option.kind == MediaKind.AUDIO -> Icons.Outlined.MusicNote
+                        else -> Icons.Outlined.SmartDisplay
+                    },
                     contentDescription = null,
-                    tint = p.accent,
-                    modifier = Modifier.size(20.dp)
+                    tint = if (task.status == DownloadStatus.FAILED) AppColors.DangerCoral else p.accent,
+                    modifier = Modifier.size(21.dp)
                 )
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(task.title, color = AppColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${task.option.label} · ${task.statusLine}", color = AppColors.TextSecondary, fontSize = 11.sp, maxLines = 1)
+                Text(
+                    "${task.option.label} · ${task.statusLine}",
+                    color = statusColor,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             if (task.status == DownloadStatus.RUNNING || task.status == DownloadStatus.QUEUED) {
                 IconButton(onClick = onCancel, modifier = Modifier.size(30.dp)) {
@@ -667,3 +789,131 @@ private fun DownloadTaskCard(task: DownloadTask, onCancel: () -> Unit) {
         }
     }
 }
+
+@Composable
+private fun SavedMediaCard(
+    item: SavedMediaItem,
+    thumbCache: LruCache<String, Bitmap>,
+    onPlay: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val p = LocalAppPalette.current
+    val cacheKey = "${item.file.absolutePath}:${item.lastModifiedMs}"
+    var thumb by remember(cacheKey) { mutableStateOf(thumbCache.get(cacheKey)) }
+
+    LaunchedEffect(cacheKey) {
+        if (thumb == null && item.kind == MediaKind.VIDEO && !item.isCorrupt) {
+            val loaded = withContext(Dispatchers.IO) { MediaValidator.extractThumbnail(item.file) }
+            if (loaded != null) {
+                thumbCache.put(cacheKey, loaded)
+                thumb = loaded
+            }
+        }
+    }
+
+    GlassBentoCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onPlay() },
+        cornerRadius = 18.dp,
+        contentPadding = PaddingValues(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(width = 72.dp, height = 50.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(
+                        if (item.isCorrupt) AppColors.DangerCoral.copy(alpha = 0.16f)
+                        else p.accent.copy(alpha = 0.14f)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                val bmp = thumb
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = item.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x99000000)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Outlined.PlayArrow, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                    }
+                } else {
+                    Icon(
+                        imageVector = when {
+                            item.isCorrupt -> Icons.Outlined.BrokenImage
+                            item.kind == MediaKind.AUDIO -> Icons.Outlined.MusicNote
+                            else -> Icons.Outlined.PlayArrow
+                        },
+                        contentDescription = null,
+                        tint = if (item.isCorrupt) AppColors.DangerCoral else p.accent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                // Duration or CORRUPT badge pill
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(3.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (item.isCorrupt) Color(0xCCDC2626) else Color(0xBB000000))
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = if (item.isCorrupt) "0:00" else formatDuration(item.durationMs / 1000L),
+                        color = Color.White,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.name,
+                    color = AppColors.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                val meta = if (item.isCorrupt) {
+                    "Corrupt 0:00 file · ${formatBytes(item.sizeBytes)}"
+                } else {
+                    buildList {
+                        add(item.file.extension.uppercase())
+                        if (item.width > 0 && item.height > 0) add("${item.width}×${item.height}")
+                        add(formatBytes(item.sizeBytes))
+                    }.joinToString(" · ")
+                }
+                Text(
+                    text = meta,
+                    color = if (item.isCorrupt) AppColors.DangerCoral else AppColors.TextSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 1
+                )
+            }
+
+            IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    Icons.Outlined.DeleteOutline,
+                    contentDescription = "Delete",
+                    tint = if (item.isCorrupt) AppColors.DangerCoral else AppColors.TextMuted,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+    }
+}
+

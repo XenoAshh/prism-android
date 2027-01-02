@@ -27,7 +27,7 @@ jobs:
 
       - name: Prepare Release Assets (APK + Open Source archive)
         run: |
-          TAG="v3.5.0"
+          TAG="v3.6.0"
           mkdir -p release-assets
           cp app/build/outputs/apk/release/*.apk "release-assets/Prism-${TAG}-arm64.apk"
           git archive --format=zip --prefix="prism-android-${TAG}/" -o "release-assets/Prism-${TAG}-source.zip" HEAD
@@ -36,33 +36,39 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Prism-v3.5.0-arm64-release
-          path: release-assets/Prism-v3.5.0-arm64.apk
+          name: Prism-v3.6.0-arm64-release
+          path: release-assets/Prism-v3.6.0-arm64.apk
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v3.5.0"
+          TAG="v3.6.0"
           cat <<'EOF' > /tmp/release-notes.md
-          **Prism v3.5.0** — **Public Instagram Reels Fixed (Live-Verified HD MP4 & Cover!)**
+          **Prism v3.6.0** — **In-App Video/Audio Player, Zero Corrupt 0:00 Downloads & WebView Stream Sniffer**
 
-          ### What's Fixed
-          - **Live-Verified Public Instagram Reel Downloads**: Upgraded `InstagramFetcher.kt` to a 4-layer zero-login pipeline:
-            1. **`n.zzinstagram.com` / `eeinstagram.com`** — returns `@username`, exact caption, crisp HD JPEG cover, and real progressive HD MP4 with audio (verified live on `DhfrASLxlau`!).
-            2. **Instagram `/embed/captioned/`** (`contextJSON`, `video_url`, `EmbeddedMediaImage`).
-            3. **2026 `data-sjs` HTML JSON matrix** (`xig_polaris_media.if_not_gated_logged_out`, `video_versions`, `video_dash_manifest`).
-            4. **`kkinstagram.com` direct MP4 mirror backup** (verified via HTTP Range probe).
-          - **No More Stale Empty Cache**: Never caches an entry with an empty `videoUrl`, so tapping Download always retries fresh mirrors if preview only got the title/cover.
-          - **Cover & Video Header Fix**: Avoids sending a mismatched `instagram.com` `Referer` header to `eeinstagram` / `kkinstagram` mirror streams and cover JPEGs.
+          ### What's New & Fixed
+          - **Fixed Corrupt `0:00` Downloads (`MediaValidator.kt`)**:
+            - Reproduced the exact Instagram bug: mirrors occasionally serve `image/jpeg` thumbnails or HTML pages under HTTP 200/206 (`eeinstagram.com` returned a 298 KB JPEG for `/videos/DfcUpmgsQZ6/1?audio=1`, and `kkinstagram.com` returned HTML under Chrome UA).
+            - Every download now strictly validates `Content-Type` (rejecting `image/*`, `text/html`, JSON), real media magic bytes (`ftyp`, EBML, MP3/ID3, Ogg, FLAC), byte completeness (no truncated saves), and Android `MediaMetadataRetriever` duration/track checks (with lossless `libffmpeg.so -c copy -movflags +faststart` repair when needed).
+            - Failed or unreadable files are automatically deleted and never reported as "Saved". Fixed `findNewFile()` so it never falsely picks up old files, and added explicit MIME types for `MediaScannerConnection`.
+          - **Instagram Mirror Upgrade (`InstagramFetcher.kt`)**:
+            - Probes `kkinstagram.com` with `Discordbot/2.0` UA (redirects directly to real `fbcdn.net` MP4s), resolves `<base href>` relative URLs on `n.zzinstagram.com` / `eeinstagram.com`, skips `width=0 / height=0` stubs, and rejects redirect loops / JPEGs before downloading.
+          - **Built-in Media3 ExoPlayer & Saved Library (`MediaPlayerDialog.kt`)**:
+            - Tap any completed download or saved file under **Saved in Downloads** to play video or audio directly inside Prism with scrubbing, **Share** (`FileProvider`), **Open external**, and **Delete** controls.
+            - Displays real video thumbnails, resolution, size, and duration — and flags any older corrupt `0:00` file for one-tap cleanup.
+          - **Universal Website Downloads Fixed (`WebViewMediaSniffer.kt` + `DownloadEngine.kt`)**:
+            - Direct scraper now tries **all** extracted candidate streams with relative URL resolution, JS unescaping, and cookie forwarding.
+            - Added live progress reporting to `libffmpeg.so` HLS (`.m3u8` / `.mpd`) downloads so they no longer look stuck on `"Trying direct stream…"`.
+            - Added a headless on-device Chromium `WebView` media sniffer fallback (`shouldInterceptRequest` + DOM resource probe, same pattern as Pull/1DM) for JavaScript-heavy websites and tough Reels.
 
           ### Assets
-          - **Prism-v3.5.0-arm64.apk** — Installable Android APK (`arm64-v8a`, Android 8.0+)
-          - **Prism-v3.5.0-source.zip** — Complete open-source archive
+          - **Prism-v3.6.0-arm64.apk** — Installable Android APK (`arm64-v8a`, Android 8.0+)
+          - **Prism-v3.6.0-source.zip** — Complete open-source archive
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
             gh release edit "$TAG" --notes-file /tmp/release-notes.md
           else
-            gh release create "$TAG" release-assets/* --title "Prism v3.5.0 — Public Instagram Reels Fixed" --notes-file /tmp/release-notes.md --latest
+            gh release create "$TAG" release-assets/* --title "Prism v3.6.0 — In-App Player, Fixed 0:00 Reels & WebView Sniffer" --notes-file /tmp/release-notes.md --latest
           fi

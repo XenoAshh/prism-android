@@ -46,13 +46,21 @@ class DownloadService : Service() {
             val result = DownloadEngine.runDownload(applicationContext, task, settings) { pct, label ->
                 nm.notify(taskId.hashCode(), buildNotification(task.title, label, (pct * 100).toInt(), taskId))
             }
-            val finalMsg = if (result.isSuccess) "Saved to Downloads/SoundID" else "Download failed"
+            val finalMsg = result.fold(
+                onSuccess = { "Saved & verified · Tap to play" },
+                onFailure = { it.message?.take(90) ?: "Download failed" }
+            )
+            val openAppIntent = PendingIntent.getActivity(
+                this@DownloadService, 0, Intent(this@DownloadService, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
             nm.notify(
                 taskId.hashCode(),
                 NotificationCompat.Builder(this@DownloadService, SoundIDApp.DOWNLOAD_CHANNEL_ID)
-                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setSmallIcon(if (result.isSuccess) android.R.drawable.stat_sys_download_done else android.R.drawable.stat_notify_error)
                     .setContentTitle(task.title)
                     .setContentText(finalMsg)
+                    .setContentIntent(openAppIntent)
                     .setAutoCancel(true)
                     .build()
             )

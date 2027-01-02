@@ -1,5 +1,6 @@
 package com.soundid.saver.engine
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -67,7 +68,7 @@ object InstagramFetcher {
             }
         }
 
-        // Layer 1: Live-verified n.zzinstagram.com / eeinstagram.com (gives @user, caption, HD JPEG cover & HD MP4 w/ audio!)
+        // Layer 1: Live-verified n.zzinstagram.com (Discordbot/2.0 -> fxig.seria.moe / eeinstagram)
         var best = fetchFromZzInstagram(http, code)
 
         // Layer 2: Official Instagram /embed/captioned/
@@ -86,35 +87,41 @@ object InstagramFetcher {
             }
         }
 
-        // Layer 4: Direct kkinstagram.com MP4 mirror fallback (verified via Range probe)
-        val backups = mutableListOf<String>()
-        if (best?.videoUrl?.isNotBlank() == true) {
-            backups.addAll(best?.backupVideoUrls.orEmpty())
+        // Layer 4: Live-probed kkinstagram (Discordbot UA redirects straight to fbcdn.net MP4!)
+        // + eeinstagram direct video probe — strictly rejecting JPEG/HTML/redirect-loop responses!
+        val candidatePool = linkedSetOf<String>()
+        if (best?.videoUrl?.isNotBlank() == true) candidatePool.add(best!!.videoUrl)
+        candidatePool.addAll(best?.backupVideoUrls.orEmpty())
+        candidatePool.add("https://kkinstagram.com/reel/$code/")
+        candidatePool.add("https://eeinstagram.com/videos/$code/1?audio=1")
+
+        val verifiedUrls = mutableListOf<String>()
+        for (cand in candidatePool) {
+            val resolved = probeDirectVideoUrl(http, cand)
+            if (resolved != null && resolved !in verifiedUrls) {
+                verifiedUrls.add(resolved)
+            }
         }
-        val kkUrl = "https://kkinstagram.com/reel/$code/"
-        val eeUrl = "https://eeinstagram.com/videos/$code/1?audio=1"
-        if (best == null || best.videoUrl.isBlank()) {
-            val probed = listOf(eeUrl, kkUrl).firstOrNull { isDirectMp4(http, it) }
-            if (probed != null) {
-                val thumb = best?.thumbnailUrl?.takeIf { it.isNotBlank() }
-                    ?: "https://eeinstagram.com/images/$code/1"
-                val title = best?.title?.takeIf { !isGenericTitle(it) } ?: "Instagram Reel ($code)"
-                val uploader = best?.uploader.orEmpty()
-                best = InstagramMedia(
-                    shortcode = code,
-                    title = title,
-                    uploader = uploader,
-                    thumbnailUrl = thumb,
-                    videoUrl = probed,
-                    durationSec = best?.durationSec ?: 0L,
-                    backupVideoUrls = listOf(eeUrl, kkUrl).filter { it != probed }
-                )
-            }
-        } else {
-            listOf(eeUrl, kkUrl).forEach { m ->
-                if (m != best!!.videoUrl && m !in backups) backups.add(m)
-            }
-            best = best!!.copy(backupVideoUrls = backups)
+
+        if (verifiedUrls.isNotEmpty()) {
+            val primary = verifiedUrls.first()
+            val backups = verifiedUrls.drop(1)
+            val thumb = best?.thumbnailUrl?.takeIf { it.isNotBlank() }
+                ?: "https://eeinstagram.com/images/$code/1"
+            val title = best?.title?.takeIf { !isGenericTitle(it) } ?: "Instagram Reel ($code)"
+            val uploader = best?.uploader.orEmpty()
+            best = InstagramMedia(
+                shortcode = code,
+                title = title,
+                uploader = uploader,
+                thumbnailUrl = thumb,
+                videoUrl = primary,
+                durationSec = best?.durationSec ?: 0L,
+                backupVideoUrls = backups
+            )
+        } else if (best != null) {
+            // Keep metadata (title/cover) for preview sheet, but clear unverified videoUrl so nothing corrupt gets saved!
+            best = best!!.copy(videoUrl = "", backupVideoUrls = emptyList())
         }
 
         // Never cache a stub with empty videoUrl!
@@ -127,9 +134,15 @@ object InstagramFetcher {
     private fun fetchFromZzInstagram(http: OkHttpClient, code: String): InstagramMedia? {
         val urls = listOf(
             "https://n.zzinstagram.com/reel/$code/",
+            "https://eeinstagram.com/reel/$code/",
             "https://zzinstagram.com/reel/$code/",
             "https://n.zzinstagram.com/p/$code/"
         )
+        var bestTitle = ""
+        var bestUploader = ""
+        var bestThumb = ""
+        val foundVideos = linkedSetOf<String>()
+
         for (u in urls) {
             val html = runCatching {
                 val req = Request.Builder()
@@ -139,15 +152,25 @@ object InstagramFetcher {
                     .build()
                 http.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
+                    val ct = resp.header("Content-Type").orEmpty().lowercase()
+                    if (!ct.contains("html") && !ct.contains("text")) return@use null
                     resp.body?.string()?.takeIf { it.length > 200 }
                 }
             }.getOrNull() ?: continue
 
-            val videoUrl = extractMeta(html, "og:video:secure_url")
+            val baseHref = Regex("<base[^>]+href=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                .find(html)?.groupValues?.get(1)?.trim().orEmpty()
+            val resolveBase = baseHref.ifBlank { u }
+
+            val rawVideoUrl = extractMeta(html, "og:video:secure_url")
                 .ifBlank { extractMeta(html, "og:video") }
                 .ifBlank { extractMeta(html, "twitter:player:stream") }
-            val thumbUrl = extractMeta(html, "og:image")
-                .ifBlank { "https://eeinstagram.com/images/$code/1" }
+            val videoW = extractMeta(html, "og:video:width").toIntOrNull()
+                ?: extractMeta(html, "twitter:player:width").toIntOrNull() ?: -1
+            val videoH = extractMeta(html, "og:video:height").toIntOrNull()
+                ?: extractMeta(html, "twitter:player:height").toIntOrNull() ?: -1
+
+            val rawThumbUrl = extractMeta(html, "og:image")
             val userRaw = extractMeta(html, "twitter:title")
                 .ifBlank { extractMeta(html, "og:title") }
             val desc = extractMeta(html, "og:description")
@@ -155,20 +178,44 @@ object InstagramFetcher {
 
             val uploader = cleanHtmlText(userRaw).removePrefix("@").trim()
             val caption = cleanHtmlText(desc)
-            if (videoUrl.startsWith("http")) {
-                val backups = listOf("https://kkinstagram.com/reel/$code/").filter { it != videoUrl }
-                return InstagramMedia(
-                    shortcode = code,
-                    title = buildTitle(caption, uploader, code),
-                    uploader = uploader,
-                    thumbnailUrl = cleanUrl(thumbUrl),
-                    videoUrl = cleanUrl(videoUrl),
-                    durationSec = 0L,
-                    backupVideoUrls = backups
-                )
+            if (bestUploader.isBlank() && uploader.isNotBlank()) bestUploader = uploader
+            if (bestTitle.isBlank() && (caption.isNotBlank() || uploader.isNotBlank())) {
+                val t = buildTitle(caption, uploader, code)
+                if (!isGenericTitle(t)) bestTitle = t
             }
+            if (bestThumb.isBlank() && rawThumbUrl.isNotBlank()) {
+                val resolvedThumb = resolveRelativeUrl(resolveBase, cleanUrl(rawThumbUrl))
+                if (resolvedThumb.startsWith("http")) bestThumb = resolvedThumb
+            }
+
+            if (rawVideoUrl.isNotBlank() && !(videoW == 0 && videoH == 0)) {
+                val resolvedVideo = resolveRelativeUrl(resolveBase, cleanUrl(rawVideoUrl))
+                if (resolvedVideo.startsWith("http")) foundVideos.add(resolvedVideo)
+            }
+            if (foundVideos.isNotEmpty() && bestThumb.isNotBlank() && bestTitle.isNotBlank()) break
         }
-        return null
+
+        if (foundVideos.isEmpty() && bestThumb.isBlank() && bestTitle.isBlank()) return null
+        val thumb = bestThumb.ifBlank { "https://eeinstagram.com/images/$code/1" }
+        val videos = foundVideos.toList()
+        return InstagramMedia(
+            shortcode = code,
+            title = bestTitle.ifBlank { buildTitle("", bestUploader, code) },
+            uploader = bestUploader,
+            thumbnailUrl = thumb,
+            videoUrl = videos.firstOrNull().orEmpty(),
+            durationSec = 0L,
+            backupVideoUrls = videos.drop(1)
+        )
+    }
+
+    private fun resolveRelativeUrl(base: String, target: String): String {
+        val cleaned = target.trim()
+        if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) return cleaned
+        return runCatching {
+            val baseUrl = base.toHttpUrlOrNull() ?: return cleaned
+            baseUrl.resolve(cleaned)?.toString() ?: cleaned
+        }.getOrDefault(cleaned)
     }
 
     private fun extractMeta(html: String, key: String): String {
@@ -180,22 +227,46 @@ object InstagramFetcher {
             ?: ""
     }
 
-    private fun isDirectMp4(http: OkHttpClient, url: String): Boolean {
-        return runCatching {
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", DESKTOP_UA)
-                .header("Range", "bytes=0-63")
-                .build()
-            http.newCall(req).execute().use { resp ->
-                if (resp.code != 200 && resp.code != 206) return@use false
-                val ct = resp.header("Content-Type").orEmpty().lowercase()
-                if ("video" in ct || "octet-stream" in ct) return@use true
-                val head = ByteArray(32)
-                val n = resp.body?.byteStream()?.read(head) ?: 0
-                n >= 8 && String(head, 0, n, Charsets.ISO_8859_1).contains("ftyp")
-            }
-        }.getOrDefault(false)
+    /**
+     * Probes a candidate URL with a tiny byte range and strictly verifies:
+     * - No redirect loop (e.g., fxig.seria.moe 302 Location: &dl=1)
+     * - Content-Type is NOT image/*, text/*, html, or json
+     * - Actual leading bytes are valid media container magic (e.g., ftyp/EBML), NEVER JPEG/HTML!
+     * Returns the final resolved HTTP URL if valid, or null otherwise.
+     */
+    private fun probeDirectVideoUrl(http: OkHttpClient, url: String): String? {
+        if (!url.startsWith("http")) return null
+        val uas = if (url.contains("kkinstagram.com", true) || url.contains("zzinstagram.com", true) || url.contains("fxig.seria.moe", true)) {
+            listOf(DISCORD_UA, DESKTOP_UA)
+        } else {
+            listOf(DESKTOP_UA, DISCORD_UA)
+        }
+        for (ua in uas) {
+            val okUrl = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", ua)
+                    .header("Range", "bytes=0-63")
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    if (resp.code != 200 && resp.code != 206) return@use null
+                    val ct = resp.header("Content-Type").orEmpty()
+                    if (MediaValidator.rejectContentType(ct)) return@use null
+                    val head = ByteArray(64)
+                    val stream = resp.body?.byteStream() ?: return@use null
+                    var totalRead = 0
+                    while (totalRead < 32) {
+                        val n = stream.read(head, totalRead, head.size - totalRead)
+                        if (n <= 0) break
+                        totalRead += n
+                    }
+                    if (!MediaValidator.isLikelyMediaMagic(head, totalRead)) return@use null
+                    resp.request.url.toString()
+                }
+            }.getOrNull()
+            if (okUrl != null) return okUrl
+        }
+        return null
     }
 
     private fun resolveRedirect(http: OkHttpClient, url: String): String? = runCatching {
