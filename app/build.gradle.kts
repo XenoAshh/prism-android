@@ -12,8 +12,8 @@ android {
         applicationId = "com.soundid.saver"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "3.7.0"
+        versionCode = 19
+        versionName = "3.7.1"
 
         ndk {
             // Optimized for Nothing Phone (3a) Lite (Dimensity 7300 Pro, arm64-v8a) & modern Android phones

@@ -6,6 +6,7 @@ import android.provider.MediaStore
 import com.soundid.saver.data.MediaKind
 import com.soundid.saver.data.SavedMediaItem
 import com.soundid.saver.data.VaultEntry
+import com.soundid.saver.data.VaultStorageMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,25 +20,28 @@ import java.util.Base64
 import java.util.UUID
 
 /**
- * Private Vault storage manager backed by Android app-private internal storage (`filesDir/prism_vault/`).
+ * Private Vault storage manager supporting two user-selectable modes:
  *
- * Moving a file into Vault:
- * 1. Copies bytes into sandboxed internal storage (invisible to Gallery, Google Photos & other apps).
- * 2. Writes `.nomedia` guard + records original display name/metadata in `vault_index.json`.
- * 3. Deletes the public file from `Downloads/SoundID` and removes its row from `MediaStore` + triggers
- *    `MediaScannerConnection` so it disappears from Gallery immediately.
+ * 1. `VAULT_ONLY` — Moves the file into Android's sandboxed app-private storage (`filesDir/prism_vault/`
+ *    + `.nomedia`) and deletes the public copy from `Downloads/SoundID` & `MediaStore`. Only exists
+ *    inside Prism's Vault (until you restore it back out to Downloads).
+ * 2. `HIDE_ON_DEVICE` — Keeps the file on device storage inside a hidden dot-folder
+ *    (`Downloads/SoundID/.vault/` + `.nomedia` + obfuscated filename) and evicts its `MediaStore` row
+ *    so it disappears from Gallery & Photos. Taking it out of Vault instantly restores its original
+ *    name back in `Downloads/SoundID/` and rescans it into Gallery.
  *
- * Note: JunkCleaner only inspects `cacheDir` and `Downloads/SoundID`, so Vault files are never cleaned.
+ * JunkCleaner explicitly skips `.vault/`, so hidden Vault files are never cleaned.
  */
 object VaultManager {
 
     private const val VAULT_DIR_NAME = "prism_vault"
+    private const val HIDDEN_DIR_NAME = ".vault"
     private const val INDEX_FILE_NAME = "vault_index.json"
 
     private val _entries = MutableStateFlow<List<VaultEntry>>(emptyList())
     val entries = _entries.asStateFlow()
 
-    private fun vaultDir(context: Context): File {
+    private fun internalVaultDir(context: Context): File {
         return File(context.filesDir, VAULT_DIR_NAME).apply {
             if (!exists()) mkdirs()
             val noMedia = File(this, ".nomedia")
@@ -45,7 +49,15 @@ object VaultManager {
         }
     }
 
-    private fun indexFile(context: Context): File = File(vaultDir(context), INDEX_FILE_NAME)
+    private fun hiddenDeviceDir(): File {
+        return File(JunkCleaner.downloadDir(), HIDDEN_DIR_NAME).apply {
+            if (!exists()) mkdirs()
+            val noMedia = File(this, ".nomedia")
+            if (!noMedia.exists()) runCatching { noMedia.createNewFile() }
+        }
+    }
+
+    private fun indexFile(context: Context): File = File(internalVaultDir(context), INDEX_FILE_NAME)
 
     fun hashPin(pin: String): String {
         val salt = ByteArray(16)
@@ -80,26 +92,34 @@ object VaultManager {
         _entries.value = loaded
     }
 
-    suspend fun moveToVault(context: Context, sourceFile: File): Result<VaultEntry> = withContext(Dispatchers.IO) {
+    suspend fun moveToVault(
+        context: Context,
+        sourceFile: File,
+        mode: VaultStorageMode
+    ): Result<VaultEntry> = withContext(Dispatchers.IO) {
         runCatching {
             if (!sourceFile.exists() || !sourceFile.isFile) {
                 throw IllegalStateException("File not found")
             }
-            val dir = vaultDir(context)
             val ext = sourceFile.extension.lowercase().ifBlank { "mp4" }
             val id = UUID.randomUUID().toString().replace("-", "").take(16)
-            val dest = File(dir, "v_$id.$ext")
-
-            // Copy & verify size before touching the original file
             val srcLen = sourceFile.length()
-            sourceFile.inputStream().use { input ->
-                dest.outputStream().use { output ->
-                    input.copyTo(output, bufferSize = 64 * 1024)
+            val origPath = sourceFile.absolutePath
+
+            val (dest, actualMode) = if (mode == VaultStorageMode.HIDE_ON_DEVICE) {
+                val hiddenDir = hiddenDeviceDir()
+                val target = File(hiddenDir, ".pv_$id.$ext")
+                // Try instant atomic rename on the same Downloads filesystem first; fallback to verified copy
+                val moved = runCatching { sourceFile.renameTo(target) }.getOrDefault(false)
+                if (!moved) {
+                    copyVerified(sourceFile, target, srcLen)
                 }
-            }
-            if (!dest.exists() || dest.length() != srcLen) {
-                dest.delete()
-                throw IllegalStateException("Failed to copy file securely into Vault")
+                target to VaultStorageMode.HIDE_ON_DEVICE
+            } else {
+                val dir = internalVaultDir(context)
+                val target = File(dir, "v_$id.$ext")
+                copyVerified(sourceFile, target, srcLen)
+                target to VaultStorageMode.VAULT_ONLY
             }
 
             val inspected = MediaValidator.inspectSavedFile(dest)
@@ -108,24 +128,28 @@ object VaultManager {
                 displayName = sourceFile.nameWithoutExtension,
                 ext = ext,
                 vaultPath = dest.absolutePath,
-                originalPath = sourceFile.absolutePath,
+                originalPath = origPath,
                 kind = inspected.kind,
                 mimeType = inspected.mimeType,
                 sizeBytes = dest.length(),
                 durationMs = inspected.durationMs,
                 width = inspected.width,
                 height = inspected.height,
-                movedAtMs = System.currentTimeMillis()
+                movedAtMs = System.currentTimeMillis(),
+                storageMode = actualMode
             )
 
-            // Persist index first so the file is never orphaned
+            // Persist index before removing original so no file is ever orphaned
             val next = listOf(entry) + readIndex(context)
             writeIndex(context, next)
 
-            // Delete public copy and evict from Android Gallery / MediaStore immediately
-            val origPath = sourceFile.absolutePath
-            sourceFile.delete()
+            // Delete public copy (if still present after copy fallback) and remove from Gallery / MediaStore
+            if (sourceFile.exists()) sourceFile.delete()
             removeFromGallery(context, origPath)
+            if (actualMode == VaultStorageMode.HIDE_ON_DEVICE) {
+                // Also ensure hidden target itself has no MediaStore entry
+                removeFromGallery(context, dest.absolutePath)
+            }
 
             _entries.value = next.filter { File(it.vaultPath).exists() }.sortedByDescending { it.movedAtMs }
             entry
@@ -139,23 +163,21 @@ object VaultManager {
             val outDir = JunkCleaner.downloadDir()
             val safeName = entry.displayName.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim().ifBlank { "restored_${entry.id}" }
             val dest = uniqueFile(outDir, safeName, entry.ext)
-
             val srcLen = src.length()
-            src.inputStream().use { input ->
-                dest.outputStream().use { output ->
-                    input.copyTo(output, bufferSize = 64 * 1024)
-                }
-            }
-            if (!dest.exists() || dest.length() != srcLen) {
-                dest.delete()
-                throw IllegalStateException("Could not restore file")
+
+            val moved = if (entry.storageMode == VaultStorageMode.HIDE_ON_DEVICE) {
+                runCatching { src.renameTo(dest) }.getOrDefault(false)
+            } else false
+            if (!moved) {
+                copyVerified(src, dest, srcLen)
+                src.delete()
             }
 
-            src.delete()
             val next = readIndex(context).filterNot { it.id == entry.id }
             writeIndex(context, next)
             _entries.value = next.filter { File(it.vaultPath).exists() }.sortedByDescending { it.movedAtMs }
 
+            // Immediately rescan into Android Gallery so the restored file reappears right away
             MediaScannerConnection.scanFile(
                 context,
                 arrayOf(dest.absolutePath),
@@ -166,12 +188,38 @@ object VaultManager {
         }
     }
 
+    suspend fun restoreAllAndClear(context: Context): Int = withContext(Dispatchers.IO) {
+        val current = readIndex(context)
+        var restored = 0
+        for (entry in current) {
+            if (File(entry.vaultPath).exists()) {
+                if (restoreFromVault(context, entry).isSuccess) restored++
+            }
+        }
+        writeIndex(context, emptyList())
+        _entries.value = emptyList()
+        restored
+    }
+
     suspend fun deleteFromVault(context: Context, entry: VaultEntry): Boolean = withContext(Dispatchers.IO) {
         val ok = runCatching { File(entry.vaultPath).delete() }.getOrDefault(false)
+        removeFromGallery(context, entry.vaultPath)
         val next = readIndex(context).filterNot { it.id == entry.id }
         writeIndex(context, next)
         _entries.value = next.filter { File(it.vaultPath).exists() }.sortedByDescending { it.movedAtMs }
         ok
+    }
+
+    private fun copyVerified(src: File, dest: File, expectedLen: Long) {
+        src.inputStream().use { input ->
+            dest.outputStream().use { output ->
+                input.copyTo(output, bufferSize = 64 * 1024)
+            }
+        }
+        if (!dest.exists() || dest.length() != expectedLen) {
+            dest.delete()
+            throw IllegalStateException("File copy verification failed")
+        }
     }
 
     fun toSavedMediaItem(entry: VaultEntry): SavedMediaItem = SavedMediaItem(
@@ -222,7 +270,8 @@ object VaultManager {
                             durationMs = o.optLong("durationMs", 0L),
                             width = o.optInt("width", 0),
                             height = o.optInt("height", 0),
-                            movedAtMs = o.optLong("movedAtMs", 0L)
+                            movedAtMs = o.optLong("movedAtMs", 0L),
+                            storageMode = VaultStorageMode.fromKey(o.optString("storageMode"))
                         )
                     )
                 }
@@ -247,6 +296,7 @@ object VaultManager {
                     put("width", e.width)
                     put("height", e.height)
                     put("movedAtMs", e.movedAtMs)
+                    put("storageMode", e.storageMode.key)
                 }
             )
         }

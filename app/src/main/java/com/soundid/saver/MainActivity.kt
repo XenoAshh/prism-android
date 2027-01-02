@@ -247,15 +247,21 @@ private fun MainApp(initialMusicUrl: String) {
     fun moveFileToVault(file: File, displayName: String) {
         if (settings.vaultPinHash.isBlank()) {
             showVaultScreen = true
-            Toast.makeText(context, "Set a Vault password first, then move files in", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Set a Vault passcode first, then move files in", Toast.LENGTH_SHORT).show()
             return
         }
+        val mode = settings.vaultStorageMode
         scope.launch {
-            val res = VaultManager.moveToVault(context, file)
+            val res = VaultManager.moveToVault(context, file, mode)
             res.onSuccess {
                 DownloadEngine.hideTaskForFile(file.absolutePath)
                 DownloadEngine.refreshSavedFiles()
-                Toast.makeText(context, "Moved \"$displayName\" to Vault (hidden from Gallery)", Toast.LENGTH_SHORT).show()
+                val msg = if (mode == VaultStorageMode.HIDE_ON_DEVICE) {
+                    "Hidden \"$displayName\" on device (comes back when taken out)"
+                } else {
+                    "Moved \"$displayName\" to Vault only (deleted original)"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             }.onFailure { e ->
                 Toast.makeText(context, e.message ?: "Could not move to Vault", Toast.LENGTH_SHORT).show()
             }
@@ -299,6 +305,20 @@ private fun MainApp(initialMusicUrl: String) {
                 },
                 onToggleBiometric = { enabled ->
                     scope.launch { prefs.update { it.copy(vaultBiometricEnabled = enabled) } }
+                },
+                onChangeStorageMode = { mode ->
+                    scope.launch { prefs.update { it.copy(vaultStorageMode = mode) } }
+                },
+                onDisableVault = {
+                    scope.launch {
+                        val restored = VaultManager.restoreAllAndClear(context)
+                        prefs.update { it.copy(vaultPinHash = "", vaultBiometricEnabled = false) }
+                        DownloadEngine.refreshSavedFiles()
+                        vaultUnlocked = false
+                        showVaultScreen = false
+                        val msg = if (restored > 0) "Vault disabled · Restored $restored file(s)" else "Vault disabled"
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
                 },
                 onPlayVaultEntry = { entry -> playingVaultEntry = entry },
                 onRestoreEntry = { entry ->

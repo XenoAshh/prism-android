@@ -99,6 +99,15 @@ data class SavedMediaItem(
     val isCorrupt: Boolean
 )
 
+enum class VaultStorageMode(val key: String, val label: String) {
+    VAULT_ONLY("vault_only", "Vault only (delete original)"),
+    HIDE_ON_DEVICE("hide_on_device", "Hide on device (returns when removed)");
+
+    companion object {
+        fun fromKey(raw: String?): VaultStorageMode = entries.firstOrNull { it.key == raw } ?: VAULT_ONLY
+    }
+}
+
 data class VaultEntry(
     val id: String,
     val displayName: String,
@@ -111,7 +120,8 @@ data class VaultEntry(
     val durationMs: Long,
     val width: Int,
     val height: Int,
-    val movedAtMs: Long
+    val movedAtMs: Long,
+    val storageMode: VaultStorageMode = VaultStorageMode.VAULT_ONLY
 )
 
 fun formatBytes(bytes: Long): String {

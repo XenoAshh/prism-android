@@ -56,6 +56,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val p = LocalAppPalette.current
     var showMusicAppDialog by remember { mutableStateOf(false) }
+    var showVaultModeDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -116,7 +117,7 @@ fun SettingsScreen(
             }
         }
 
-        // Private Vault (password + fingerprint locked storage hidden from Gallery)
+        // Private Vault (passcode + optional biometric, dual storage mode)
         item {
             GlassBentoCard(
                 modifier = Modifier.fillMaxWidth(),
@@ -136,8 +137,12 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Private Vault", color = AppColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            if (settings.vaultPinHash.isBlank()) "Hide videos & MP3s from Gallery"
-                            else "Password & fingerprint protected",
+                            when {
+                                settings.vaultPinHash.isBlank() -> "Hide videos & MP3s from Gallery"
+                                settings.vaultStorageMode == com.soundid.saver.data.VaultStorageMode.HIDE_ON_DEVICE ->
+                                    "Mode: Hide on device (returns when removed)"
+                                else -> "Mode: Vault only (deletes original)"
+                            },
                             color = AppColors.TextSecondary,
                             fontSize = 12.sp
                         )
@@ -203,6 +208,13 @@ fun SettingsScreen(
             GlassBentoCard(modifier = Modifier.fillMaxWidth()) {
                 GroupLabel("General")
                 SettingNavRow(
+                    icon = Icons.Outlined.Lock,
+                    title = "Vault storage mode",
+                    trailingText = if (settings.vaultStorageMode == com.soundid.saver.data.VaultStorageMode.HIDE_ON_DEVICE) "Hide" else "Vault only",
+                    onClick = { showVaultModeDialog = true }
+                )
+                HorizontalDivider(color = AppColors.Divider)
+                SettingNavRow(
                     icon = Icons.Outlined.LibraryMusic,
                     title = "Music app",
                     trailingText = settings.preferredMusicAppLabel,
@@ -247,6 +259,26 @@ fun SettingsScreen(
         item {
             SystemMonitorCard()
         }
+    }
+
+    if (showVaultModeDialog) {
+        AlertDialog(
+            onDismissRequest = { showVaultModeDialog = false },
+            containerColor = p.dialogBg,
+            title = { Text("Vault storage mode", color = AppColors.TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                VaultStorageModePicker(
+                    selected = settings.vaultStorageMode,
+                    onSelect = { mode ->
+                        onUpdateSettings { it.copy(vaultStorageMode = mode) }
+                        showVaultModeDialog = false
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showVaultModeDialog = false }) { Text("Done", color = p.accent) }
+            }
+        )
     }
 
     if (showMusicAppDialog) {

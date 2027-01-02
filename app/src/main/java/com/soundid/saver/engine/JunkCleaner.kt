@@ -52,17 +52,20 @@ object JunkCleaner {
         // 2. Leftover .part / .ytdl / .tmp and large completed files inside Download/SoundID
         val dl = downloadDir()
         if (dl.exists()) {
-            dl.walkTopDown().filter { it.isFile }.forEach { f ->
-                val ext = f.extension.lowercase()
-                val size = f.length()
-                if (size <= 0L) return@forEach
-                when {
-                    ext in setOf("part", "ytdl", "tmp", "temp", "aria2") ->
-                        tempItems.add(JunkFileEntry(f, f.name, "Incomplete download leftover", size, selected = true))
-                    size >= 50L * 1024L * 1024L ->
-                        largeItems.add(JunkFileEntry(f, f.name, "Downloaded file >50 MB", size, selected = false))
+            dl.walkTopDown()
+                .onEnter { dir -> !dir.name.equals(".vault", ignoreCase = true) }
+                .filter { it.isFile && !it.name.equals(".nomedia", ignoreCase = true) }
+                .forEach { f ->
+                    val ext = f.extension.lowercase()
+                    val size = f.length()
+                    if (size <= 0L) return@forEach
+                    when {
+                        ext in setOf("part", "ytdl", "tmp", "temp", "aria2") ->
+                            tempItems.add(JunkFileEntry(f, f.name, "Incomplete download leftover", size, selected = true))
+                        size >= 50L * 1024L * 1024L ->
+                            largeItems.add(JunkFileEntry(f, f.name, "Downloaded file >50 MB", size, selected = false))
+                    }
                 }
-            }
         }
 
         buildList {

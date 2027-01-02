@@ -39,7 +39,8 @@ data class UserSettings(
     val acrAccessKey: String = "",
     val acrAccessSecret: String = "",
     val vaultPinHash: String = "",
-    val vaultBiometricEnabled: Boolean = true,
+    val vaultBiometricEnabled: Boolean = false,
+    val vaultStorageMode: VaultStorageMode = VaultStorageMode.VAULT_ONLY,
     val hiddenHistoryPaths: Set<String> = emptySet()
 )
 
@@ -63,6 +64,7 @@ class AppPreferences(private val context: Context) {
         val ACR_SECRET = stringPreferencesKey("acr_secret")
         val VAULT_PIN_HASH = stringPreferencesKey("vault_pin_hash")
         val VAULT_BIOMETRIC = booleanPreferencesKey("vault_biometric")
+        val VAULT_STORAGE_MODE = stringPreferencesKey("vault_storage_mode")
         val HIDDEN_HISTORY = androidx.datastore.preferences.core.stringSetPreferencesKey("hidden_history")
     }
 
@@ -84,7 +86,8 @@ class AppPreferences(private val context: Context) {
         acrAccessKey = p[Keys.ACR_KEY] ?: "",
         acrAccessSecret = p[Keys.ACR_SECRET] ?: "",
         vaultPinHash = p[Keys.VAULT_PIN_HASH] ?: "",
-        vaultBiometricEnabled = p[Keys.VAULT_BIOMETRIC] ?: true,
+        vaultBiometricEnabled = p[Keys.VAULT_BIOMETRIC] ?: false,
+        vaultStorageMode = VaultStorageMode.fromKey(p[Keys.VAULT_STORAGE_MODE]),
         hiddenHistoryPaths = p[Keys.HIDDEN_HISTORY] ?: emptySet()
     )
 
@@ -111,6 +114,7 @@ class AppPreferences(private val context: Context) {
             p[Keys.ACR_SECRET] = next.acrAccessSecret.trim()
             p[Keys.VAULT_PIN_HASH] = next.vaultPinHash
             p[Keys.VAULT_BIOMETRIC] = next.vaultBiometricEnabled
+            p[Keys.VAULT_STORAGE_MODE] = next.vaultStorageMode.key
             p[Keys.HIDDEN_HISTORY] = next.hiddenHistoryPaths
         }
     }
